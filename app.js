@@ -1,0 +1,590 @@
+/* ScrollMind AI v2 — Vanilla JS, optional Vercel API for AI batch generation. */
+(() => {
+  'use strict';
+
+  const INITIAL_ARTICLES = window.SCROLLMIND_ARTICLES || [];
+  let ARTICLES = INITIAL_ARTICLES;
+  const STORE = 'scrollmind-ai-v1';
+  const CATEGORIES = {
+    all: { label: '全部知识', short: 'All Topics', icon: '✦' },
+    technology: { label: 'AI / Technology', short: 'Technology', icon: '⌘' },
+    psychology: { label: 'Psychology', short: 'Psychology', icon: '☯' },
+    business: { label: 'Business / Money', short: 'Business', icon: '◈' },
+    science: { label: 'Science / History', short: 'Science', icon: '✧' },
+    growth: { label: 'Personal Growth', short: 'Growth', icon: '❋' }
+  };
+  const $ = (id) => document.getElementById(id);
+  const escapeHTML = (text) => String(text).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const defaultState = { articleId: 'tech-01', batch: 1, highestBatch: 1, filter: 'all', saved: [], read: [], quizzes: {}, words: {}, wpm: 130, seconds: 0, theme: 'light' };
+
+  function loadState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE) || '{}');
+      return {
+        ...defaultState, ...raw,
+        saved: Array.isArray(raw.saved) ? raw.saved : [],
+        read: Array.isArray(raw.read) ? raw.read : [],
+        quizzes: raw.quizzes && typeof raw.quizzes === 'object' ? raw.quizzes : {},
+        words: raw.words && typeof raw.words === 'object' ? raw.words : {},
+        batch: Math.max(1, Math.min(999, Number(raw.batch) || 1)),
+        highestBatch: Math.max(1, Math.min(999, Number(raw.highestBatch) || Number(raw.batch) || 1)),
+        wpm: Math.max(80, Math.min(260, Number(raw.wpm) || 130)),
+        seconds: Math.max(0, Number(raw.seconds) || 0)
+      };
+    } catch { return { ...defaultState }; }
+  }
+  const state = loadState();
+  let playing = false;
+  let lastFrame = 0;
+  let animation = 0;
+  let ended = false;
+  let nextTimer = null;
+  let toastTimer = null;
+  let secondsFraction = 0;
+  let scrollFloat = 0;
+  let unsavedSeconds = 0;
+  let libraryOnlySaved = false;
+  let libraryWordsMode = false;
+  let currentPopup = null;
+  let quiz = { active: false, index: 0, score: 0, answered: false };
+  let admin = false;
+  let loadingNext = null;
+  const canUseApi = location.protocol === 'https:' || location.hostname === 'localhost';
+
+  function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch { /* file:// storage may be blocked in some browsers */ } }
+  function currentArticle() { return ARTICLES.find((a) => a.id === state.articleId) || ARTICLES[0]; }
+  function filteredArticles() { return state.filter === 'all' ? ARTICLES : ARTICLES.filter((a) => a.category === state.filter); }
+  function articleWords(a) { return (a.body.match(/\b[A-Za-z]+(?:['’][A-Za-z]+)*\b/g) || []).length; }
+  function formatReadTime(a) { return Math.max(1, Math.ceil(articleWords(a) / state.wpm)); }
+  function toast(message) { const node = $('toast'); node.textContent = message; node.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => node.classList.remove('show'), 2500); }
+
+  function renderCategories() {
+    $('categoryList').innerHTML = Object.entries(CATEGORIES).map(([key, cat]) => {
+      const count = key === 'all' ? ARTICLES.length : ARTICLES.filter((a) => a.category === key).length;
+      return `<button type="button" class="category-button ${state.filter === key ? 'active' : ''}" data-category="${key}"><span class="category-icon">${cat.icon}</span>${escapeHTML(cat.label)}<small>${count}</small></button>`;
+    }).join('');
+  }
+
+  function renderStats() {
+    const readNow = ARTICLES.filter(a => state.read.includes(a.id)).length;
+    $('readCount').innerHTML = `${readNow}<span>/${ARTICLES.length}</span>`;
+    $('quizCount').textContent = ARTICLES.filter(a => state.quizzes[a.id]).length;
+    $('savedCount').textContent = state.saved.length;
+    $('wordCount').textContent = Object.keys(state.words).length;
+    $('timeCount').textContent = state.seconds < 60 ? `${state.seconds}s` : `${Math.floor(state.seconds / 60)}m`;
+    $('statBarFill').style.width = `${(readNow / ARTICLES.length) * 100}%`;
+  }
+
+  function wordify(text, vocab) {
+    // Match multi-word glossary entries first, then single words. No external dictionary required.
+    const phrases = Object.keys(vocab).sort((a, b) => b.length - a.length).map(escapeRegex);
+    const regex = new RegExp(`\\b(?:${phrases.join('|')}|[A-Za-z]+(?:['’][A-Za-z]+)*)\\b`, 'gi');
+    let result = '', position = 0, match;
+    while ((match = regex.exec(text))) {
+      result += escapeHTML(text.slice(position, match.index));
+      const word = match[0];
+      const highlighted = Object.prototype.hasOwnProperty.call(vocab, word.toLowerCase());
+      result += `<span class="word${highlighted ? ' highlighted' : ''}" data-word="${escapeHTML(word.toLowerCase())}" tabindex="0" role="button" aria-label="查询单词 ${escapeHTML(word)}">${escapeHTML(word)}</span>`;
+      position = match.index + word.length;
+    }
+    return result + escapeHTML(text.slice(position));
+  }
+
+  function cancelNext() { if (nextTimer !== null) { clearTimeout(nextTimer); nextTimer = null; } }
+  function stop() {
+    playing = false;
+    lastFrame = 0;
+    if (animation) cancelAnimationFrame(animation);
+    animation = 0;
+    $('playSymbol').textContent = '▶';
+    $('playBtn').setAttribute('aria-label', '继续自动滚动');
+    $('liveDot').classList.remove('running');
+    $('readingModeLabel').textContent = 'PAUSED READING';
+    save();
+  }
+  function play() {
+    if (ended) { nextArticle(); return; }
+    if (playing) return;
+    closeWord();
+    playing = true;
+    $('playSymbol').textContent = 'Ⅱ';
+    $('playBtn').setAttribute('aria-label', '暂停自动滚动');
+    $('liveDot').classList.add('running');
+    $('readingModeLabel').textContent = 'AUTO READING';
+    lastFrame = 0;
+    animation = requestAnimationFrame(tick);
+  }
+  function pixelsPerSecond() {
+    const p = document.querySelector('.article-paragraph');
+    if (!p) return state.wpm / 13;
+    const style = getComputedStyle(p);
+    const font = parseFloat(style.fontSize) || 20;
+    const line = parseFloat(style.lineHeight) || 36;
+    const usableWidth = p.clientWidth || 540;
+    const wordsPerLine = Math.max(5, usableWidth / (font * 3.05));
+    const pxPerWord = line / wordsPerLine;
+    return (state.wpm / 60) * pxPerWord;
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (lastFrame) {
+      const dt = Math.min((now - lastFrame) / 1000, .08);
+      const viewport = $('readingViewport');
+      // Maintain a floating-point position: some browsers round scrollTop to whole pixels.
+      // If the user has manually scrolled, start from that position instead.
+      if (Math.abs(viewport.scrollTop - scrollFloat) > 2) scrollFloat = viewport.scrollTop;
+      scrollFloat += pixelsPerSecond() * dt;
+      viewport.scrollTop = scrollFloat;
+      secondsFraction += dt;
+      if (secondsFraction >= 1) {
+        const whole = Math.floor(secondsFraction);
+        state.seconds += whole;
+        unsavedSeconds += whole;
+        secondsFraction -= whole;
+        if (unsavedSeconds >= 10) { save(); unsavedSeconds = 0; }
+        renderStats();
+      }
+      updateProgress();
+      if (atBottom()) { finishArticle(); return; }
+    }
+    lastFrame = now;
+    animation = requestAnimationFrame(tick);
+  }
+  function atBottom() {
+    const node = $('readingViewport');
+    return node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
+  }
+  function updateProgress() {
+    const node = $('readingViewport');
+    const max = Math.max(1, node.scrollHeight - node.clientHeight);
+    $('progressFill').style.width = `${Math.min(100, Math.max(0, node.scrollTop / max * 100))}%`;
+  }
+  function finishArticle() {
+    if (ended) return;
+    ended = true;
+    stop();
+    if (!state.read.includes(state.articleId)) state.read.push(state.articleId);
+    save();
+    renderStats();
+    $('finishNotice').classList.remove('hidden');
+    if (isBatchComplete()) {
+      $('finishSubtitle').textContent = '恭喜完成这批 30 篇！正在准备下一批…';
+      void ensureNextBatch();
+    } else {
+      $('finishSubtitle').textContent = '6 秒后自动进入下一篇 · 也可以先做理解测验';
+      nextTimer = setTimeout(() => { nextTimer = null; nextArticle(); }, 6000);
+    }
+  }
+  function nextArticle(direction = 1) {
+    cancelNext();
+    if (direction === 1 && isBatchComplete()) { void ensureNextBatch(); return; }
+    const items = filteredArticles();
+    if (!items.length) return;
+    const index = Math.max(0, items.findIndex((a) => a.id === state.articleId));
+    renderArticle(items[(index + direction + items.length) % items.length].id);
+  }
+  function restartArticle() {
+    cancelNext();
+    ended = false;
+    $('finishNotice').classList.add('hidden');
+    $('readingViewport').scrollTop = 0;
+    scrollFloat = 0;
+    updateProgress();
+    play();
+  }
+
+  function renderArticle(id) {
+    stop();
+    cancelNext();
+    closeWord();
+    ended = false;
+    $('finishNotice').classList.add('hidden');
+    const article = ARTICLES.find((a) => a.id === id) || ARTICLES[0];
+    state.articleId = article.id;
+    if (state.filter !== 'all' && state.filter !== article.category) state.filter = 'all';
+    const category = CATEGORIES[article.category];
+    $('readingContent').innerHTML = `
+      <div class="story-meta"><span class="story-pill">${escapeHTML(category.label.toUpperCase())}</span><span class="story-duration">${articleWords(article)} WORDS · ~${formatReadTime(article)} MIN READ · B1</span></div>
+      <h2>${escapeHTML(article.title)}</h2>
+      <p class="story-subtitle">${escapeHTML(article.subtitle)}</p>
+      <div class="story-divider"></div>
+      ${article.body.trim().split(/\n\s*\n/).map((p) => `<p class="article-paragraph">${wordify(p, article.vocab)}</p>`).join('')}
+      <p class="story-takeaway">READING PROMPT · Can you explain the main idea of this article in one sentence?</p>`;
+    const number = ARTICLES.findIndex((a) => a.id === article.id) + 1;
+    $('articleCounter').textContent = `${String(number).padStart(2, '0')} OF ${ARTICLES.length}`;
+    $('readingViewport').scrollTop = 0;
+    scrollFloat = 0;
+    $('referenceLink').href = article.source.url;
+    $('referenceLink').textContent = `${article.source.name} ↗`;
+    $('bookmarkBtn').classList.toggle('active', state.saved.includes(id));
+    $('bookmarkBtn').textContent = state.saved.includes(id) ? '♥' : '♡';
+    $('bookmarkBtn').setAttribute('aria-pressed', String(state.saved.includes(id)));
+    renderCategories();
+    updateBatchPicker();
+    renderVocabulary(article);
+    quiz = { active: false, index: 0, score: 0, answered: false };
+    renderQuizIntro();
+    updateProgress();
+    save();
+    play();
+  }
+
+  function renderVocabulary(article) {
+    $('vocabList').innerHTML = Object.entries(article.vocab).map(([word, meaning]) => `
+      <button type="button" class="vocab-row" data-vocab="${escapeHTML(word)}"><strong>${escapeHTML(word)}</strong><span>${escapeHTML(meaning)} ↗</span></button>`).join('');
+  }
+  function toggleBookmark() {
+    const id = state.articleId;
+    if (state.saved.includes(id)) { state.saved = state.saved.filter((x) => x !== id); toast('已取消收藏'); }
+    else { state.saved.push(id); toast('文章已加入收藏'); }
+    save(); renderStats();
+    $('bookmarkBtn').classList.toggle('active', state.saved.includes(id));
+    $('bookmarkBtn').textContent = state.saved.includes(id) ? '♥' : '♡';
+    $('bookmarkBtn').setAttribute('aria-pressed', String(state.saved.includes(id)));
+  }
+
+  function showWord(word, anchor) {
+    cancelNext();
+    stop();
+    const article = currentArticle();
+    const meaning = article.vocab[word.toLowerCase()] || state.words[word.toLowerCase()]?.meaning || null;
+    currentPopup = { word: word.toLowerCase(), meaning };
+    $('popupWord').textContent = word;
+    $('popupMeaning').textContent = meaning || '这不是本篇的预设重点词汇。可点击右下角的在线词典查看中文释义（需要网络）。';
+    $('onlineDictionary').href = 'https://dictionary.cambridge.org/dictionary/english-chinese-simplified/' + encodeURIComponent(word.toLowerCase());
+    $('saveWordBtn').textContent = Object.hasOwn(state.words, word.toLowerCase()) ? '✓ 已收藏' : '＋ 收藏单词';
+    const popup = $('wordPopup');
+    popup.classList.remove('hidden');
+    const rect = anchor.getBoundingClientRect();
+    const left = Math.max(12, Math.min(window.innerWidth - 322, rect.left));
+    const top = rect.bottom + 12 + 180 < window.innerHeight ? rect.bottom + 12 : Math.max(12, rect.top - 190);
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+  }
+  function closeWord() { $('wordPopup').classList.add('hidden'); currentPopup = null; }
+  function saveWord() {
+    if (!currentPopup) return;
+    const { word, meaning } = currentPopup;
+    state.words[word] = { meaning: meaning || '待查', savedAt: new Date().toISOString() };
+    save(); renderStats(); $('saveWordBtn').textContent = '✓ 已收藏'; toast('已加入本地单词本');
+  }
+
+  function renderQuizIntro() {
+    const previous = state.quizzes[state.articleId];
+    $('quizArea').innerHTML = `<p class="card-intro">每篇有 2 道理解题，帮你确认是否真的读懂。</p>${previous ? `<p class="quiz-feedback">上次得分：<strong>${previous.score} / ${previous.total}</strong></p>` : ''}<button type="button" class="quiz-start" data-quiz-start="1">${previous ? '重新挑战理解测验 ↗' : '开始理解测验 ↗'}</button>`;
+  }
+  function startQuiz() {
+    cancelNext(); stop(); closeWord();
+    quiz = { active: true, index: 0, score: 0, answered: false };
+    renderQuizQuestion();
+    $('quizCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  function renderQuizQuestion() {
+    const a = currentArticle();
+    const q = a.quiz[quiz.index];
+    if (!q) return finishQuiz();
+    quiz.answered = false;
+    $('quizArea').innerHTML = `<p class="card-intro">QUESTION ${quiz.index + 1} / ${a.quiz.length}</p><p class="quiz-question">${escapeHTML(q.q)}</p>${q.options.map((opt, i) => `<button type="button" class="quiz-option" data-choice="${i}">${String.fromCharCode(65 + i)}. ${escapeHTML(opt)}</button>`).join('')}<div id="quizFeedback"></div>`;
+  }
+  function chooseAnswer(index) {
+    if (!quiz.active || quiz.answered) return;
+    const q = currentArticle().quiz[quiz.index];
+    quiz.answered = true;
+    const correct = index === q.correct;
+    if (correct) quiz.score++;
+    for (const el of $('quizArea').querySelectorAll('[data-choice]')) {
+      const indexOfEl = Number(el.dataset.choice);
+      el.disabled = true;
+      if (indexOfEl === q.correct) el.classList.add('correct');
+      else if (indexOfEl === index) el.classList.add('wrong');
+    }
+    $('quizFeedback').innerHTML = `<div class="quiz-feedback"><strong>${correct ? '✓ Correct!' : '✕ Not quite.'}</strong> ${escapeHTML(q.reason)}</div><button type="button" class="quiz-next" data-quiz-next="1">${quiz.index + 1 === currentArticle().quiz.length ? '查看成绩 →' : '下一道题 →'}</button>`;
+  }
+  function advanceQuiz() { if (!quiz.answered) return; quiz.index++; renderQuizQuestion(); }
+  function finishQuiz() {
+    const a = currentArticle();
+    state.quizzes[a.id] = { score: quiz.score, total: a.quiz.length, at: new Date().toISOString() };
+    save(); renderStats();
+    quiz.active = false;
+    $('quizArea').innerHTML = `<div class="quiz-score">${quiz.score} / ${a.quiz.length} ✓</div><p class="card-intro" style="margin:11px 0 15px">${quiz.score === a.quiz.length ? 'Great work! 你已经理解这篇文章的主要意思。' : '有收获！可以回顾文章后再挑战。'}</p><button type="button" class="quiz-start" data-quiz-start="1">再次挑战</button><button type="button" class="quiz-next" data-next-article="1">阅读下一篇 →</button>`;
+  }
+
+  function openLibrary(savedOnly = false, wordsOnly = false) {
+    libraryOnlySaved = savedOnly;
+    libraryWordsMode = wordsOnly;
+    $('librarySearch').value = '';
+    $('libraryFilter').value = 'all';
+    $('libraryTitle').textContent = wordsOnly ? '你的英文生词本' : savedOnly ? '当前批次的收藏文章' : `Batch ${state.batch} · 探索 30 篇文章`;
+    $('librarySearch').placeholder = wordsOnly ? '搜索英文单词或中文意思…' : '搜索主题、英文标题、关键词…';
+    $('libraryFilter').classList.toggle('hidden', wordsOnly);
+    renderLibrary();
+    const dialog = $('libraryDialog');
+    if (!dialog.open) dialog.showModal();
+    $('librarySearch').focus();
+  }
+  function renderLibrary() {
+    const query = $('librarySearch').value.trim().toLowerCase();
+    if (libraryWordsMode) {
+      const items = Object.entries(state.words).filter(([word, info]) => `${word} ${info.meaning || ''}`.toLowerCase().includes(query));
+      $('libraryResultCount').textContent = `显示 ${items.length} / ${Object.keys(state.words).length} 个单词`;
+      $('libraryItems').innerHTML = items.length ? items.map(([word, info]) => `<div class="library-item"><span><small>MY VOCABULARY</small><strong>${escapeHTML(word)}</strong><small>${escapeHTML(info.meaning || '待查')}</small></span><button class="delete-word" data-remove-word="${escapeHTML(word)}" type="button">移除 ×</button></div>`).join('') : '<p class="library-empty">暂无生词。阅读时点击英文单词，再选择「收藏单词」。</p>';
+      return;
+    }
+    const filter = $('libraryFilter').value;
+    const items = ARTICLES.filter((a) => {
+      if (libraryOnlySaved && !state.saved.includes(a.id)) return false;
+      if (filter !== 'all' && a.category !== filter) return false;
+      return `${a.title} ${a.subtitle} ${a.body} ${CATEGORIES[a.category].label}`.toLowerCase().includes(query);
+    });
+    $('libraryResultCount').textContent = `显示 ${items.length} / ${ARTICLES.length} 篇`;
+    $('libraryItems').innerHTML = items.length ? items.map((a) => `
+      <button type="button" class="library-item" data-open-article="${a.id}"><span><small>${escapeHTML(CATEGORIES[a.category].label.toUpperCase())} · ${articleWords(a)} words</small><strong>${escapeHTML(a.title)}</strong><small>${escapeHTML(a.subtitle)}</small></span><span class="library-status">${state.read.includes(a.id) ? '● 已读' : '阅读 →'}</span></button>`).join('') : '<p class="library-empty">暂时没有符合条件的文章。换个关键词试试。</p>';
+  }
+  function changeCategory(key) {
+    if (!CATEGORIES[key]) return;
+    state.filter = key;
+    const items = filteredArticles();
+    if (items.length) renderArticle(items[0].id);
+    renderCategories();
+    toast(key === 'all' ? '已切换到全部主题' : `正在探索 ${CATEGORIES[key].label}`);
+  }
+
+  // --- Batch system: first 30 essays are local; later batches are kept in Supabase. ---
+  function isBatchComplete() {
+    return ARTICLES.length === 30 && ARTICLES.every(a => state.read.includes(a.id));
+  }
+  function setBatchMessage(title, body, showAction = true) {
+    $('batchBanner').classList.remove('hidden');
+    $('batchBannerTitle').textContent = title;
+    $('batchBannerBody').textContent = body;
+    $('batchActionBtn').classList.toggle('hidden', !showAction);
+  }
+  function hideBatchMessage() { $('batchBanner').classList.add('hidden'); }
+  function updateAdminUI() {
+    $('adminBtn').textContent = admin ? '✨ AI 续读已解锁' : '🔒 解锁 AI 续读';
+    $('adminLoginForm').classList.toggle('hidden', admin);
+    $('adminLogoutBtn').classList.toggle('hidden', !admin);
+    $('adminMessage').textContent = admin ? '已登录；读满 30 篇会自动请求下一批。' : '密码仅发送给你的网站服务器，不会存储在浏览器中。';
+  }
+  function updateBatchPicker() {
+    const picker = $('batchPicker');
+    const top = Math.max(state.highestBatch, state.batch);
+    if (picker.options.length !== top) {
+      picker.innerHTML = Array.from({ length: top }, (_, i) => `<option value="${i + 1}">Batch ${String(i + 1).padStart(2, '0')}</option>`).join('');
+    }
+    picker.value = String(state.batch);
+  }
+  async function getPublishedBatch(number) {
+    const response = await fetch(`/api/batch?number=${number}`, { credentials: 'same-origin' });
+    if (response.status === 404) return null;
+    if (response.status === 202) return 'generating';
+    if (!response.ok) throw new Error('服务器无法读取文章，稍后再试。');
+    const data = await response.json();
+    if (!Array.isArray(data.articles) || data.articles.length !== 30) throw new Error('文章批次不完整。');
+    return data.articles;
+  }
+  function switchBatch(number, articles) {
+    if (!Array.isArray(articles) || articles.length !== 30) return;
+    cancelNext();
+    stop();
+    ARTICLES = articles;
+    state.batch = number;
+    state.highestBatch = Math.max(state.highestBatch, number);
+    state.filter = 'all';
+    state.articleId = articles.find(a => !state.read.includes(a.id))?.id || articles[0].id;
+    hideBatchMessage();
+    renderStats();
+    renderArticle(state.articleId);
+    toast(`Batch ${number} 已加载 · 开始新的 30 篇阅读`);
+  }
+  async function showBatch(number) {
+    if (number === 1) { switchBatch(1, INITIAL_ARTICLES); return; }
+    if (!canUseApi) { setBatchMessage('需要线上网站', 'AI 批次只能从已部署到 Vercel 的网站读取。'); return; }
+    try {
+      setBatchMessage('正在打开历史批次…', `正在读取 Batch ${number}`, false);
+      const articles = await getPublishedBatch(number);
+      if (Array.isArray(articles)) switchBatch(number, articles);
+      else setBatchMessage('该批次尚未发布', `Batch ${number} 目前没有可用的 30 篇文章。`);
+    } catch (error) { setBatchMessage('读取失败', error.message); }
+  }
+  async function waitForBatch(number) {
+    for (let i = 0; i < 12; i++) {
+      await new Promise(resolve => setTimeout(resolve, 8000));
+      const result = await getPublishedBatch(number);
+      if (Array.isArray(result)) return result;
+      if (result === null) break;
+    }
+    throw new Error('新文章还没准备好。稍后点击「检查下一批」。');
+  }
+  async function advanceBatch() {
+    if (!isBatchComplete()) return;
+    if (!canUseApi) {
+      setBatchMessage('30 / 30 已完成！', '离线版仍可复习；要生成新文章，请先发布网站到 Vercel。');
+      return;
+    }
+    const next = state.batch + 1;
+    setBatchMessage('30 / 30 已完成！', `正在查询 Batch ${next} 是否已经生成…`, false);
+    try {
+      let articles = await getPublishedBatch(next);
+      if (articles === 'generating') {
+        setBatchMessage('AI 正在生成文章…', `Batch ${next} 已在生成，请不要关闭网页。`, false);
+        articles = await waitForBatch(next);
+      }
+      if (Array.isArray(articles)) { switchBatch(next, articles); return; }
+      if (!admin) {
+        setBatchMessage('准备生成下一批', '管理员解锁后会自动生成新的 30 篇；普通读者需要等管理员发布。');
+        return;
+      }
+      setBatchMessage('AI 正在生成 30 篇…', '正在生成五个主题的 B1 知识文章、词汇和理解题，可能需要数分钟。', false);
+      const response = await fetch('/api/generate', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nextBatch: next })
+      });
+      const data = await response.json();
+      if (response.status === 202) articles = await waitForBatch(next);
+      else if (!response.ok) throw new Error(data.error || '新文章生成失败');
+      else articles = await getPublishedBatch(next);
+      if (Array.isArray(articles)) switchBatch(next, articles);
+      else throw new Error('生成结束，但服务器暂未返回可阅读的文章。');
+    } catch (error) {
+      setBatchMessage('暂时无法生成下一批', error.message + ' 你可以继续复习，稍后再试。');
+    }
+  }
+  function ensureNextBatch() {
+    if (loadingNext) return loadingNext;
+    loadingNext = advanceBatch().finally(() => { loadingNext = null; });
+    return loadingNext;
+  }
+  async function syncAdmin() {
+    if (!canUseApi) return;
+    try {
+      const res = await fetch('/api/auth', { credentials: 'same-origin' });
+      if (res.ok) admin = Boolean((await res.json()).admin);
+    } catch { /* Offline preview uses built-in articles */ }
+    updateAdminUI();
+  }
+  async function signInAdmin(event) {
+    event.preventDefault();
+    const button = $('adminLoginBtn');
+    button.disabled = true;
+    $('adminMessage').textContent = '正在验证管理员身份…';
+    try {
+      const response = await fetch('/api/auth', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: $('adminPassword').value })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || '密码验证失败');
+      admin = true;
+      $('adminPassword').value = '';
+      $('adminDialog').close();
+      updateAdminUI();
+      toast('管理员已解锁 AI 自动续读');
+      if (isBatchComplete()) void ensureNextBatch();
+    } catch (error) { $('adminMessage').textContent = error.message; }
+    finally { button.disabled = false; }
+  }
+  async function logoutAdmin() {
+    try { await fetch('/api/auth', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) }); } catch {}
+    admin = false;
+    updateAdminUI();
+    $('adminDialog').close();
+    toast('管理员已退出');
+  }
+
+  function bindEvents() {
+    $('categoryList').addEventListener('click', (event) => { const target = event.target.closest('[data-category]'); if (target) changeCategory(target.dataset.category); });
+    $('navRead').addEventListener('click', () => { changeCategory('all'); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    $('navSaved').addEventListener('click', () => openLibrary(true));
+    $('navLibrary').addEventListener('click', () => openLibrary(false));
+    $('navWords').addEventListener('click', () => openLibrary(false, true));
+    $('closeLibraryBtn').addEventListener('click', () => $('libraryDialog').close());
+    $('librarySearch').addEventListener('input', renderLibrary);
+    $('libraryFilter').addEventListener('change', renderLibrary);
+    $('libraryItems').addEventListener('click', (event) => {
+      const remove = event.target.closest('[data-remove-word]');
+      if (remove) { delete state.words[remove.dataset.removeWord]; save(); renderStats(); renderLibrary(); toast('单词已移除'); return; }
+      const target = event.target.closest('[data-open-article]');
+      if (!target) return;
+      $('libraryDialog').close();
+      renderArticle(target.dataset.openArticle);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    $('playBtn').addEventListener('click', () => playing ? stop() : play());
+    $('speedSlider').addEventListener('input', (event) => {
+      state.wpm = Number(event.target.value); $('speedValue').textContent = state.wpm;
+      const duration = $('readingContent').querySelector('.story-duration');
+      if (duration) duration.textContent = `${articleWords(currentArticle())} WORDS · ~${formatReadTime(currentArticle())} MIN READ · B1`;
+      save();
+    });
+    $('bookmarkBtn').addEventListener('click', toggleBookmark);
+    $('restartBtn').addEventListener('click', restartArticle);
+    $('nextBtn').addEventListener('click', () => nextArticle());
+    $('finishNextBtn').addEventListener('click', () => nextArticle());
+    $('finishQuizBtn').addEventListener('click', startQuiz);
+    $('readingContent').addEventListener('click', (event) => { const word = event.target.closest('[data-word]'); if (word) showWord(word.dataset.word, word); });
+    $('readingContent').addEventListener('keydown', (event) => {
+      if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[data-word]')) {
+        event.preventDefault(); showWord(event.target.dataset.word, event.target);
+      }
+    });
+    $('readingViewport').addEventListener('scroll', () => {
+      updateProgress();
+      if (!ended && atBottom()) finishArticle();
+    }, { passive: true });
+    $('vocabList').addEventListener('click', (event) => { const node = event.target.closest('[data-vocab]'); if (node) showWord(node.dataset.vocab, node); });
+    $('closeWordBtn').addEventListener('click', closeWord);
+    $('saveWordBtn').addEventListener('click', saveWord);
+    document.addEventListener('pointerdown', (event) => {
+      if (!$('wordPopup').classList.contains('hidden') && !event.target.closest('#wordPopup') && !event.target.closest('[data-word]') && !event.target.closest('[data-vocab]')) closeWord();
+    });
+    $('quizArea').addEventListener('click', (event) => {
+      const start = event.target.closest('[data-quiz-start]'); if (start) return startQuiz();
+      const choice = event.target.closest('[data-choice]'); if (choice) return chooseAnswer(Number(choice.dataset.choice));
+      const advance = event.target.closest('[data-quiz-next]'); if (advance) return advanceQuiz();
+      const next = event.target.closest('[data-next-article]'); if (next) return nextArticle();
+    });
+    $('batchPicker').addEventListener('change', event => void showBatch(Number(event.target.value)));
+    $('batchActionBtn').addEventListener('click', () => {
+      if (!isBatchComplete()) { toast('先完成当前批次的 30 篇文章'); return; }
+      void ensureNextBatch();
+    });
+    $('adminBtn').addEventListener('click', () => {
+      if (!canUseApi) { toast('先上传网站到 Vercel，才能开启 AI 续读'); return; }
+      updateAdminUI(); $('adminDialog').showModal();
+    });
+    $('adminLoginForm').addEventListener('submit', signInAdmin);
+    $('adminLogoutBtn').addEventListener('click', () => void logoutAdmin());
+    $('closeAdminBtn').addEventListener('click', () => $('adminDialog').close());
+    $('themeBtn').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; document.body.classList.toggle('dark', state.theme === 'dark'); save(); });
+    document.addEventListener('keydown', (event) => {
+      if (event.code !== 'Space' || event.repeat || $('libraryDialog').open || !['BODY', 'MAIN'].includes(document.activeElement.tagName)) return;
+      event.preventDefault(); playing ? stop() : play();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && playing) stop(); });
+    window.addEventListener('pagehide', save);
+  }
+
+  function init() {
+    if (!ARTICLES.length) { $('readingContent').textContent = '文章未能加载，请确认 content.js 与 index.html 在同一个文件夹。'; return; }
+    document.body.classList.toggle('dark', state.theme === 'dark');
+    $('speedSlider').value = state.wpm;
+    $('speedValue').textContent = state.wpm;
+    bindEvents();
+    renderStats();
+    renderArticle(currentArticle().id);
+    if (state.batch > 1 && canUseApi) {
+      void showBatch(state.batch).then(async () => {
+        await syncAdmin();
+        if (isBatchComplete()) void ensureNextBatch();
+      });
+    } else {
+      if (state.batch > 1 && !canUseApi) { state.batch = 1; state.articleId = INITIAL_ARTICLES[0].id; save(); }
+      void syncAdmin().then(() => { if (isBatchComplete()) void ensureNextBatch(); });
+    }
+  }
+  init();
+})();

@@ -1,0 +1,9 @@
+{
+  "name": "scrollmind-ai",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "B1 English auto-reading with private AI batch generation",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" }
+}

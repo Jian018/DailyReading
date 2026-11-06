@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101d2a">
+  <meta name="description" content="ScrollMind AI — B1 英文知识阅读器：自动滚动、查词、理解测验以及 AI 每次生成下一批 30 篇文章。">
+  <title>ScrollMind AI — Read something worth knowing</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="content.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="应用导航">
+      <div class="brand"><div class="brand-mark">S<span>✳</span></div><div><strong>ScrollMind <i>AI</i></strong><small>THE INFINITE READING CLUB</small></div></div>
+      <div class="sidebar-section-label">YOUR LEARNING SPACE</div>
+      <button type="button" class="side-link active" id="navRead"><span>◫</span> 阅读空间 <small>READ</small></button>
+      <button type="button" class="side-link" id="navSaved"><span>♡</span> 我的收藏 <small id="savedCount">0</small></button>
+      <button type="button" class="side-link" id="navLibrary"><span>▦</span> 文章目录 <small>30</small></button>
+      <button type="button" class="side-link" id="navWords"><span>✎</span> 我的生词 <small id="wordCount">0</small></button>
+      <div class="side-sep"></div>
+      <div class="sidebar-section-label">EXPLORE TOPICS</div>
+      <div id="categoryList" class="category-list"></div>
+      <div class="sidebar-bottom">
+        <div class="sidebar-tip"><span>✦ DAILY REMINDER</span><p>Reading is not a race.<br>One useful idea a day is enough.</p></div>
+        <div class="tiny-line"><span class="online-dot"></span> 阅读免费 · 管理员可开启 AI 续读</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-copy"><span class="eyebrow">BUILD YOUR MIND, ONE PAGE AT A TIME</span><h1>今天，读点有价值的。 <span>✺</span></h1></div>
+        <div class="header-actions"><button type="button" class="admin-access" id="adminBtn">🔒 解锁 AI 续读</button><span class="level-tag">B1 · INTERMEDIATE</span><button type="button" class="icon-button" id="themeBtn" aria-label="切换深色模式" title="切换深色模式">◐</button></div>
+      </header>
+
+      <div class="dashboard">
+        <section class="reader-column" aria-label="阅读区">
+          <div id="batchBanner" class="batch-banner hidden" role="status" aria-live="polite">
+            <div><strong id="batchBannerTitle">下一批文章</strong><p id="batchBannerBody">准备下一批 B1 知识文章。</p></div>
+            <button type="button" id="batchActionBtn">检查下一批 →</button>
+          </div>
+          <div class="reader-toolbar">
+            <div class="toolbar-left"><span class="live-indicator" id="liveDot"></span><span id="readingModeLabel">AUTO READING</span><span class="toolbar-divider">/</span><span id="articleCounter">01 OF 30</span><label class="batch-picker">批次 <select id="batchPicker" aria-label="选择已解锁的文章批次"><option value="1">01</option></select></label></div>
+            <div class="toolbar-right"><button type="button" class="text-button" id="restartBtn" title="从文章开头重新开始">↺ <span>重头阅读</span></button><button type="button" class="text-button" id="nextBtn">下一篇 →</button></div>
+          </div>
+
+          <div class="reader-frame" id="readerFrame">
+            <div class="reader-progress"><div id="progressFill"></div></div>
+            <div class="reading-viewport" id="readingViewport" tabindex="0" aria-label="自动滚动的英文文章内容">
+              <article class="reading-content" id="readingContent"></article>
+            </div>
+            <div class="edge-fade-top" aria-hidden="true"></div>
+            <div class="edge-fade-bottom" aria-hidden="true"></div>
+            <div class="finish-notice hidden" id="finishNotice" role="status" aria-live="polite">
+              <div><strong>✦ Well read!</strong><span id="finishSubtitle">阅读完成，正在准备下一篇…</span></div>
+              <div class="finish-actions"><button type="button" id="finishQuizBtn">理解测验</button><button type="button" id="finishNextBtn">下一篇 →</button></div>
+            </div>
+          </div>
+
+          <div class="reading-controls">
+            <button class="play-button" type="button" id="playBtn" aria-label="暂停或继续自动滚动"><span id="playSymbol">Ⅱ</span></button>
+            <div class="speed-control"><div class="speed-head"><label for="speedSlider">自动滚动速度</label><strong><span id="speedValue">130</span> <small>WPM</small></strong></div><input type="range" id="speedSlider" min="80" max="260" value="130" step="10" aria-label="每分钟阅读单词数"><div class="speed-extremes"><span>轻松 · 80</span><span>快速 · 260</span></div></div>
+            <button class="bookmark-button" type="button" id="bookmarkBtn" aria-label="收藏当前文章" title="收藏当前文章">♡</button>
+          </div>
+          <div class="reading-hint"><span>小提示</span> 点击 <u>带下划线的英文词汇</u> 查看中文释义；点击其他单词可以打开在线词典。按空格可暂停或继续。</div>
+        </section>
+
+        <aside class="insights-column" aria-label="学习助手">
+          <section class="insight-card stat-card"><div class="card-heading"><span>YOUR PROGRESS</span><span>↗</span></div><h2>每一篇，都算数。</h2><div class="stat-grid"><div><strong id="readCount">0<span>/30</span></strong><small>已读文章</small></div><div><strong id="quizCount">0</strong><small>完成测验</small></div><div><strong id="timeCount">0m</strong><small>累计阅读</small></div></div><div class="stat-bar"><span id="statBarFill"></span></div></section>
+          <section class="insight-card vocabulary-card"><div class="card-heading"><span>VOCABULARY NOTES</span><span class="dot-icon">✦</span></div><h2>这一篇的重点词汇</h2><p class="card-intro">先猜意思，再点击文章里的词验证。</p><div id="vocabList" class="vocab-list"></div></section>
+          <section class="insight-card quiz-card" id="quizCard"><div class="card-heading"><span>CHECK YOUR UNDERSTANDING</span><span>◎</span></div><h2>读懂，比读快更重要。</h2><div id="quizArea"><p class="card-intro">每篇有 2 道理解题，看看你能否说出文章的重点。</p><button type="button" class="quiz-start" id="quizStartBtn">开始理解测验 ↗</button></div></section>
+          <div class="reference-card"><span>READ FURTHER</span><p>这是一篇原创的 B1 阅读材料，延伸阅读可查看相关知识来源。</p><a id="referenceLink" target="_blank" rel="noopener noreferrer" href="https://www.nist.gov/">查看延伸阅读 ↗</a></div>
+        </aside>
+      </div>
+      <footer class="footer"><span>ScrollMind AI v2.0 · B1 stories · AI batches of 30</span><span>Read slowly. Think deeply.</span></footer>
+    </main>
+  </div>
+
+  <div id="wordPopup" class="word-popup hidden" role="dialog" aria-label="单词解释">
+    <button id="closeWordBtn" type="button" class="popup-close" aria-label="关闭释义">×</button>
+    <div class="word-eyebrow">WORD EXPLORER</div><div id="popupWord" class="popup-word"></div><p id="popupMeaning"></p>
+    <div class="popup-actions"><button type="button" id="saveWordBtn">＋ 收藏单词</button><a id="onlineDictionary" href="https://dictionary.cambridge.org/" target="_blank" rel="noopener noreferrer">在线词典 ↗</a></div>
+  </div>
+
+  <dialog id="libraryDialog" class="library-dialog" aria-labelledby="libraryTitle">
+    <div class="dialog-header"><div><span class="eyebrow">READING LIBRARY</span><h2 id="libraryTitle">探索 30 篇有价值的文章</h2></div><button type="button" class="icon-button" id="closeLibraryBtn" aria-label="关闭文章目录">×</button></div>
+    <div class="library-search"><input id="librarySearch" type="search" autocomplete="off" placeholder="搜索主题、英文标题、关键词…" aria-label="搜索文章"><select id="libraryFilter" aria-label="过滤文章类型"><option value="all">全部主题</option><option value="technology">AI / Technology</option><option value="psychology">Psychology</option><option value="business">Business / Money</option><option value="science">Science / History</option><option value="growth">Personal Growth</option></select></div>
+    <div id="libraryItems" class="library-items"></div>
+    <div class="dialog-footer"><span id="libraryResultCount"></span><span>绿色圆点代表已阅读 · 当前批次</span></div>
+  </dialog>
+
+  <dialog id="adminDialog" class="admin-dialog" aria-labelledby="adminTitle">
+    <div class="admin-dialog-inner">
+      <div class="admin-dialog-top"><h2 id="adminTitle">🔐 管理员 AI 续读</h2><button type="button" class="icon-button" id="closeAdminBtn" aria-label="关闭">×</button></div>
+      <p>只有管理员可以花费 API 额度生成新文章。普通读者可以阅读已发布的文章。</p>
+      <form id="adminLoginForm"><label for="adminPassword">管理员密码（在 Vercel 环境变量中设置）</label><input id="adminPassword" type="password" minlength="20" autocomplete="current-password" placeholder="输入你的管理员密码" required><button type="submit" id="adminLoginBtn">解锁自动生成</button></form>
+      <button type="button" class="logout-button hidden" id="adminLogoutBtn">退出管理员模式</button>
+      <small id="adminMessage">密码不会存入网页的 localStorage。</small>
+    </div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
