@@ -1,5 +1,6 @@
 import { isAdmin, isSameOrigin, json } from '../lib/auth.js';
 import { claimBatch, getBatch, publishBatch } from '../lib/storage.js';
+import { INITIAL_ARTICLES } from '../lib/initial-articles.js';
 import { generateThirty } from '../lib/generator.js';
 
 export default async function handler(req, res) {
@@ -11,7 +12,7 @@ export default async function handler(req, res) {
   if (!Number.isInteger(next) || next < 2 || next > MAX) return json(res, 400, { error: 'Invalid batch number or maximum reached' });
 
   try {
-    const prior = next === 2 ? { status: 'ready', articles: [] } : await getBatch(next - 1);
+    const prior = await getBatch(next - 1) || (next === 2 ? { status: 'ready', articles: INITIAL_ARTICLES } : null);
     if (!prior || prior.status !== 'ready') return json(res, 409, { error: 'Previous batch is not ready' });
     const claimed = await claimBatch(next);
     if (!claimed) throw new Error('Missing database claim response');

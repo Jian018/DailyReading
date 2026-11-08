@@ -1,11 +1,21 @@
 import { json } from '../lib/auth.js';
-import { getBatch } from '../lib/storage.js';
+import { INITIAL_ARTICLES } from '../lib/initial-articles.js';
+import { getBatch, getLatestBatch, seedInitialBatch } from '../lib/storage.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed' });
+  if (req.query?.latest === '1') {
+    try {
+      const row = await getLatestBatch() || await seedInitialBatch(INITIAL_ARTICLES);
+      return json(res, 200, { status: 'ready', batch: row.batch_no, articles: row.articles });
+    } catch (error) {
+      console.error('latest batch read:', error.message);
+      return json(res, 503, { error: 'Article database is temporarily unavailable' });
+    }
+  }
   const number = Number(req.query?.number);
-  if (!Number.isInteger(number) || number < 2 || number > 999) {
-    return json(res, 400, { error: 'Batch number must be between 2 and 999' });
+  if (!Number.isInteger(number) || number < 1 || number > 999) {
+    return json(res, 400, { error: 'Article set must be between 1 and 999' });
   }
   try {
     const row = await getBatch(number);

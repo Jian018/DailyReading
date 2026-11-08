@@ -48,8 +48,7 @@
   let libraryWordsMode = false;
   let currentPopup = null;
   let quiz = { active: false, index: 0, score: 0, answered: false };
-  let admin = false;
-  let loadingNext = null;
+  let generating = false;
   const canUseApi = location.protocol === 'https:' || location.hostname === 'localhost';
 
   function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch { /* file:// storage may be blocked in some browsers */ } }
@@ -74,6 +73,13 @@
     $('wordCount').textContent = Object.keys(state.words).length;
     $('timeCount').textContent = state.seconds < 60 ? `${state.seconds}s` : `${Math.floor(state.seconds / 60)}m`;
     $('statBarFill').style.width = `${(readNow / ARTICLES.length) * 100}%`;
+    const regenerate = $('regenerateBtn');
+    regenerate.disabled = generating || readNow < ARTICLES.length;
+    regenerate.textContent = generating
+      ? 'AI 正在生成 30 篇新文章…'
+      : readNow === ARTICLES.length
+        ? `${readNow}/${ARTICLES.length} · 重新生成所有文章`
+        : `${readNow}/${ARTICLES.length}`;
   }
 
   function wordify(text, vocab) {
@@ -160,25 +166,28 @@
     const max = Math.max(1, node.scrollHeight - node.clientHeight);
     $('progressFill').style.width = `${Math.min(100, Math.max(0, node.scrollTop / max * 100))}%`;
   }
-  function finishArticle() {
+  async function finishArticle() {
     if (ended) return;
     ended = true;
     stop();
-    if (!state.read.includes(state.articleId)) state.read.push(state.articleId);
-    save();
-    renderStats();
     $('finishNotice').classList.remove('hidden');
-    if (isBatchComplete()) {
-      $('finishSubtitle').textContent = '恭喜完成这批 30 篇！正在准备下一批…';
-      void ensureNextBatch();
-    } else {
-      $('finishSubtitle').textContent = '6 秒后自动进入下一篇 · 也可以先做理解测验';
-      nextTimer = setTimeout(() => { nextTimer = null; nextArticle(); }, 6000);
+    $('finishSubtitle').textContent = '正在保存已读记录…';
+    try {
+      await recordArticleRead(state.articleId);
+      if (isBatchComplete()) {
+        $('finishSubtitle').textContent = '30 / 30 已完成！现在可以重新生成所有文章。';
+      } else {
+        $('finishSubtitle').textContent = '6 秒后自动进入下一篇 · 也可以先做理解测验';
+        nextTimer = setTimeout(() => { nextTimer = null; nextArticle(); }, 6000);
+      }
+    } catch (error) {
+      ended = false;
+      $('finishSubtitle').textContent = '已读记录保存失败，请稍后重试。';
+      toast(error.message);
     }
   }
   function nextArticle(direction = 1) {
     cancelNext();
-    if (direction === 1 && isBatchComplete()) { void ensureNextBatch(); return; }
     const items = filteredArticles();
     if (!items.length) return;
     const index = Math.max(0, items.findIndex((a) => a.id === state.articleId));
@@ -211,8 +220,6 @@
       <div class="story-divider"></div>
       ${article.body.trim().split(/\n\s*\n/).map((p) => `<p class="article-paragraph">${wordify(p, article.vocab)}</p>`).join('')}
       <p class="story-takeaway">READING PROMPT · Can you explain the main idea of this article in one sentence?</p>`;
-    const number = ARTICLES.findIndex((a) => a.id === article.id) + 1;
-    $('articleCounter').textContent = `${String(number).padStart(2, '0')} OF ${ARTICLES.length}`;
     $('readingViewport').scrollTop = 0;
     scrollFloat = 0;
     $('referenceLink').href = article.source.url;
@@ -221,7 +228,6 @@
     $('bookmarkBtn').textContent = state.saved.includes(id) ? '♥' : '♡';
     $('bookmarkBtn').setAttribute('aria-pressed', String(state.saved.includes(id)));
     renderCategories();
-    updateBatchPicker();
     renderVocabulary(article);
     quiz = { active: false, index: 0, score: 0, answered: false };
     renderQuizIntro();
@@ -350,30 +356,9 @@
     toast(key === 'all' ? '已切换到全部主题' : `正在探索 ${CATEGORIES[key].label}`);
   }
 
-  // --- Batch system: first 30 essays are local; later batches are kept in Supabase. ---
+  // --- One shared set of 30 articles and one shared completion count in Supabase. ---
   function isBatchComplete() {
     return ARTICLES.length === 30 && ARTICLES.every(a => state.read.includes(a.id));
-  }
-  function setBatchMessage(title, body, showAction = true) {
-    $('batchBanner').classList.remove('hidden');
-    $('batchBannerTitle').textContent = title;
-    $('batchBannerBody').textContent = body;
-    $('batchActionBtn').classList.toggle('hidden', !showAction);
-  }
-  function hideBatchMessage() { $('batchBanner').classList.add('hidden'); }
-  function updateAdminUI() {
-    $('adminBtn').textContent = admin ? '✨ AI 续读已解锁' : '🔒 解锁 AI 续读';
-    $('adminLoginForm').classList.toggle('hidden', admin);
-    $('adminLogoutBtn').classList.toggle('hidden', !admin);
-    $('adminMessage').textContent = admin ? '已登录；读满 30 篇会自动请求下一批。' : '密码仅发送给你的网站服务器，不会存储在浏览器中。';
-  }
-  function updateBatchPicker() {
-    const picker = $('batchPicker');
-    const top = Math.max(state.highestBatch, state.batch);
-    if (picker.options.length !== top) {
-      picker.innerHTML = Array.from({ length: top }, (_, i) => `<option value="${i + 1}">Batch ${String(i + 1).padStart(2, '0')}</option>`).join('');
-    }
-    picker.value = String(state.batch);
   }
   async function getPublishedBatch(number) {
     const response = await fetch(`/api/batch?number=${number}`, { credentials: 'same-origin' });
@@ -384,59 +369,84 @@
     if (!Array.isArray(data.articles) || data.articles.length !== 30) throw new Error('文章批次不完整。');
     return data.articles;
   }
-  function switchBatch(number, articles) {
-    if (!Array.isArray(articles) || articles.length !== 30) return;
+  async function getLatestPublishedBatch() {
+    const response = await fetch('/api/batch?latest=1', { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('服务器无法读取共享文章。');
+    const data = await response.json();
+    if (!Number.isInteger(data.batch) || !Array.isArray(data.articles) || data.articles.length !== 30) {
+      throw new Error('共享文章资料不完整。');
+    }
+    return { number: data.batch, articles: data.articles };
+  }
+  function applySharedProgress(read) {
+    const currentIds = new Set(ARTICLES.map(article => article.id));
+    const validRead = Array.isArray(read) ? read.filter(id => currentIds.has(id)) : [];
+    state.read = state.read.filter(id => !currentIds.has(id)).concat(validRead);
+    save();
+    renderStats();
+    if ($('libraryDialog').open) renderLibrary();
+  }
+  async function syncSharedProgress() {
+    if (!canUseApi) return;
+    const response = await fetch(`/api/progress?batch=${state.batch}`, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('无法同步阅读进度。');
+    applySharedProgress((await response.json()).read);
+  }
+  async function recordArticleRead(articleId) {
+    if (!canUseApi) {
+      if (!state.read.includes(articleId)) state.read.push(articleId);
+      save();
+      renderStats();
+      return;
+    }
+    const response = await fetch('/api/progress', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batch: state.batch, articleId })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '无法保存阅读进度。');
+    applySharedProgress(data.read);
+  }
+  async function switchBatch(number, articles, announce = true) {
+    if (!Array.isArray(articles) || articles.length !== 30) return false;
     cancelNext();
     stop();
     ARTICLES = articles;
     state.batch = number;
     state.highestBatch = Math.max(state.highestBatch, number);
     state.filter = 'all';
+    await syncSharedProgress();
     state.articleId = articles.find(a => !state.read.includes(a.id))?.id || articles[0].id;
-    hideBatchMessage();
     renderStats();
     renderArticle(state.articleId);
-    toast(`Batch ${number} 已加载 · 开始新的 30 篇阅读`);
+    if (announce) toast('已同步数据库中的 30 篇文章');
+    return true;
   }
-  async function showBatch(number) {
-    if (number === 1) { switchBatch(1, INITIAL_ARTICLES); return; }
-    if (!canUseApi) { setBatchMessage('需要线上网站', 'AI 批次只能从已部署到 Vercel 的网站读取。'); return; }
-    try {
-      setBatchMessage('正在打开历史批次…', `正在读取 Batch ${number}`, false);
-      const articles = await getPublishedBatch(number);
-      if (Array.isArray(articles)) switchBatch(number, articles);
-      else setBatchMessage('该批次尚未发布', `Batch ${number} 目前没有可用的 30 篇文章。`);
-    } catch (error) { setBatchMessage('读取失败', error.message); }
+  async function loadLatestSharedArticles(announce = false) {
+    if (!canUseApi) return false;
+    const latest = await getLatestPublishedBatch();
+    if (latest.number === state.batch && ARTICLES !== INITIAL_ARTICLES) {
+      await syncSharedProgress();
+      return false;
+    }
+    await switchBatch(latest.number, latest.articles, announce);
+    return true;
   }
   async function waitForBatch(number) {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 36; i++) {
       await new Promise(resolve => setTimeout(resolve, 8000));
       const result = await getPublishedBatch(number);
       if (Array.isArray(result)) return result;
       if (result === null) break;
     }
-    throw new Error('新文章还没准备好。稍后点击「检查下一批」。');
+    throw new Error('新文章还没准备好，请稍后再试。');
   }
-  async function advanceBatch() {
-    if (!isBatchComplete()) return;
-    if (!canUseApi) {
-      setBatchMessage('30 / 30 已完成！', '离线版仍可复习；要生成新文章，请先发布网站到 Vercel。');
-      return;
-    }
+  async function regenerateAllArticles() {
     const next = state.batch + 1;
-    setBatchMessage('30 / 30 已完成！', `正在查询 Batch ${next} 是否已经生成…`, false);
-    try {
-      let articles = await getPublishedBatch(next);
-      if (articles === 'generating') {
-        setBatchMessage('AI 正在生成文章…', `Batch ${next} 已在生成，请不要关闭网页。`, false);
-        articles = await waitForBatch(next);
-      }
-      if (Array.isArray(articles)) { switchBatch(next, articles); return; }
-      if (!admin) {
-        setBatchMessage('准备生成下一批', '管理员解锁后会自动生成新的 30 篇；普通读者需要等管理员发布。');
-        return;
-      }
-      setBatchMessage('AI 正在生成 30 篇…', '正在生成五个主题的 B1 知识文章、词汇和理解题，可能需要数分钟。', false);
+    let articles = await getPublishedBatch(next);
+    if (articles === 'generating') articles = await waitForBatch(next);
+    if (!Array.isArray(articles)) {
       const response = await fetch('/api/generate', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
@@ -446,24 +456,10 @@
       if (response.status === 202) articles = await waitForBatch(next);
       else if (!response.ok) throw new Error(data.error || '新文章生成失败');
       else articles = await getPublishedBatch(next);
-      if (Array.isArray(articles)) switchBatch(next, articles);
-      else throw new Error('生成结束，但服务器暂未返回可阅读的文章。');
-    } catch (error) {
-      setBatchMessage('暂时无法生成下一批', error.message + ' 你可以继续复习，稍后再试。');
     }
-  }
-  function ensureNextBatch() {
-    if (loadingNext) return loadingNext;
-    loadingNext = advanceBatch().finally(() => { loadingNext = null; });
-    return loadingNext;
-  }
-  async function syncAdmin() {
-    if (!canUseApi) return;
-    try {
-      const res = await fetch('/api/auth', { credentials: 'same-origin' });
-      if (res.ok) admin = Boolean((await res.json()).admin);
-    } catch { /* Offline preview uses built-in articles */ }
-    updateAdminUI();
+    if (!Array.isArray(articles)) throw new Error('生成结束，但服务器暂未返回可阅读的文章。');
+    await switchBatch(next, articles, false);
+    toast('30 篇文章已全部重新生成并同步到数据库');
   }
   async function signInAdmin(event) {
     event.preventDefault();
@@ -478,21 +474,22 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '密码验证失败');
-      admin = true;
       $('adminPassword').value = '';
       $('adminDialog').close();
-      updateAdminUI();
-      toast('管理员已解锁 AI 自动续读');
-      if (isBatchComplete()) void ensureNextBatch();
-    } catch (error) { $('adminMessage').textContent = error.message; }
-    finally { button.disabled = false; }
-  }
-  async function logoutAdmin() {
-    try { await fetch('/api/auth', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) }); } catch {}
-    admin = false;
-    updateAdminUI();
-    $('adminDialog').close();
-    toast('管理员已退出');
+      generating = true;
+      renderStats();
+      await regenerateAllArticles();
+    } catch (error) {
+      $('adminMessage').textContent = error.message;
+      if (!$('adminDialog').open) $('adminDialog').showModal();
+      toast(error.message);
+    }
+    finally {
+      try { await fetch('/api/auth', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }) }); } catch {}
+      generating = false;
+      button.disabled = false;
+      renderStats();
+    }
   }
 
   function bindEvents() {
@@ -547,44 +544,50 @@
       const advance = event.target.closest('[data-quiz-next]'); if (advance) return advanceQuiz();
       const next = event.target.closest('[data-next-article]'); if (next) return nextArticle();
     });
-    $('batchPicker').addEventListener('change', event => void showBatch(Number(event.target.value)));
-    $('batchActionBtn').addEventListener('click', () => {
-      if (!isBatchComplete()) { toast('先完成当前批次的 30 篇文章'); return; }
-      void ensureNextBatch();
-    });
-    $('adminBtn').addEventListener('click', () => {
-      if (!canUseApi) { toast('先上传网站到 Vercel，才能开启 AI 续读'); return; }
-      updateAdminUI(); $('adminDialog').showModal();
+    $('regenerateBtn').addEventListener('click', () => {
+      if (!isBatchComplete() || generating) return;
+      if (!canUseApi) { toast('先上传网站到 Vercel，才能重新生成文章'); return; }
+      $('adminLoginForm').reset();
+      $('adminMessage').textContent = '密码只在这次重新生成时验证，不会保存在浏览器中。';
+      $('adminDialog').showModal();
+      $('adminPassword').focus();
     });
     $('adminLoginForm').addEventListener('submit', signInAdmin);
-    $('adminLogoutBtn').addEventListener('click', () => void logoutAdmin());
     $('closeAdminBtn').addEventListener('click', () => $('adminDialog').close());
     $('themeBtn').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; document.body.classList.toggle('dark', state.theme === 'dark'); save(); });
     document.addEventListener('keydown', (event) => {
       if (event.code !== 'Space' || event.repeat || $('libraryDialog').open || !['BODY', 'MAIN'].includes(document.activeElement.tagName)) return;
       event.preventDefault(); playing ? stop() : play();
     });
-    document.addEventListener('visibilitychange', () => { if (document.hidden && playing) stop(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && playing) stop();
+      if (!document.hidden && canUseApi && !generating) {
+        void loadLatestSharedArticles(true).catch(() => {});
+      }
+    });
     window.addEventListener('pagehide', save);
   }
 
-  function init() {
+  async function init() {
     if (!ARTICLES.length) { $('readingContent').textContent = '文章未能加载，请确认 content.js 与 index.html 在同一个文件夹。'; return; }
+    if (canUseApi) state.read = [];
     document.body.classList.toggle('dark', state.theme === 'dark');
     $('speedSlider').value = state.wpm;
     $('speedValue').textContent = state.wpm;
     bindEvents();
     renderStats();
     renderArticle(currentArticle().id);
-    if (state.batch > 1 && canUseApi) {
-      void showBatch(state.batch).then(async () => {
-        await syncAdmin();
-        if (isBatchComplete()) void ensureNextBatch();
-      });
-    } else {
-      if (state.batch > 1 && !canUseApi) { state.batch = 1; state.articleId = INITIAL_ARTICLES[0].id; save(); }
-      void syncAdmin().then(() => { if (isBatchComplete()) void ensureNextBatch(); });
+    if (canUseApi) {
+      try { await loadLatestSharedArticles(false); }
+      catch (error) { toast(error.message); }
+      window.setInterval(() => {
+        if (!document.hidden && !generating) void loadLatestSharedArticles(true).catch(() => {});
+      }, 30000);
+    } else if (state.batch > 1) {
+      state.batch = 1;
+      state.articleId = INITIAL_ARTICLES[0].id;
+      save();
     }
   }
-  init();
+  void init();
 })();

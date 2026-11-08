@@ -2,7 +2,7 @@
    All articles are included offline. External links are optional further reading,
    not live AI-generated text. To add an article, copy one object below. */
 
-window.SCROLLMIND_ARTICLES = [
+globalThis.SCROLLMIND_ARTICLES = [
   // ── AI / TECHNOLOGY ──────────────────────────────────────────────────
   {
     id: 'tech-01', category: 'technology', title: 'How AI Learns to Notice Patterns',

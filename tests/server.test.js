@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isSameOrigin, isAdmin, setSession, checkPassword } from '../lib/auth.js';
 import { generateThirty } from '../lib/generator.js';
+import { INITIAL_ARTICLES } from '../lib/initial-articles.js';
+import { getLatestBatch, markArticleRead, seedInitialBatch } from '../lib/storage.js';
 
 const oldEnv = { ...process.env };
 
@@ -52,5 +54,36 @@ test('AI batch generator enforces 30 articles, 6 per category, 4 words, 2 quizze
   } finally {
     globalThis.fetch = originalFetch;
     Object.assign(process.env, oldEnv);
+  }
+});
+
+test('initial articles and completed reading progress use the shared database', async () => {
+  assert.equal(INITIAL_ARTICLES.length, 30);
+  assert.equal(new Set(INITIAL_ARTICLES.map(article => article.id)).size, 30);
+  process.env.SUPABASE_URL = 'https://shared-test.supabase.co';
+  process.env.SUPABASE_SECRET_KEY = 'sb_secret_test-placeholder';
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    let data = [];
+    if (url.includes('order=batch_no.desc')) data = [];
+    else if (url.includes('scrollmind_batches?on_conflict')) data = [{ batch_no: 1, status: 'ready', articles: INITIAL_ARTICLES }];
+    else if (url.includes('scrollmind_read_progress?batch_no')) data = [{ article_id: 'tech-01' }];
+    return { ok: true, status: 200, text: async () => data.length ? JSON.stringify(data) : '' };
+  };
+  try {
+    assert.equal(await getLatestBatch(), null);
+    const seeded = await seedInitialBatch(INITIAL_ARTICLES);
+    assert.equal(seeded.batch_no, 1);
+    assert.deepEqual(await markArticleRead(1, 'tech-01'), ['tech-01']);
+    assert.match(requests[1].options.headers.Prefer, /ignore-duplicates/);
+    assert.match(requests[2].options.headers.Prefer, /ignore-duplicates/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (oldEnv.SUPABASE_URL === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = oldEnv.SUPABASE_URL;
+    if (oldEnv.SUPABASE_SECRET_KEY === undefined) delete process.env.SUPABASE_SECRET_KEY;
+    else process.env.SUPABASE_SECRET_KEY = oldEnv.SUPABASE_SECRET_KEY;
   }
 });

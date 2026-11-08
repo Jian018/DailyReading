@@ -1,6 +1,6 @@
 -- Run once in Supabase SQL Editor. Never run from the public browser.
 create table if not exists public.scrollmind_batches (
-  batch_no integer primary key check (batch_no between 2 and 999),
+  batch_no integer primary key check (batch_no between 1 and 999),
   status text not null check (status in ('generating', 'ready')),
   articles jsonb,
   lease_id uuid not null default gen_random_uuid(),
@@ -9,9 +9,25 @@ create table if not exists public.scrollmind_batches (
   constraint valid_ready_articles check (status <> 'ready' or (jsonb_typeof(articles) = 'array' and jsonb_array_length(articles) = 30))
 );
 
+-- Migration for installations created before the shared initial article set.
+alter table public.scrollmind_batches drop constraint if exists scrollmind_batches_batch_no_check;
+alter table public.scrollmind_batches
+  add constraint scrollmind_batches_batch_no_check check (batch_no between 1 and 999);
+
+create table if not exists public.scrollmind_read_progress (
+  batch_no integer not null references public.scrollmind_batches(batch_no) on delete cascade,
+  article_id text not null check (char_length(article_id) between 1 and 80),
+  completed_at timestamptz not null default now(),
+  primary key (batch_no, article_id)
+);
+
 alter table public.scrollmind_batches enable row level security;
 revoke all on public.scrollmind_batches from anon, authenticated;
 grant all on public.scrollmind_batches to service_role;
+
+alter table public.scrollmind_read_progress enable row level security;
+revoke all on public.scrollmind_read_progress from anon, authenticated;
+grant all on public.scrollmind_read_progress to service_role;
 
 -- Atomic lock: concurrent requests never generate the same batch twice.
 create or replace function public.scrollmind_claim_batch(target_no integer)
@@ -37,7 +53,7 @@ begin
 
   -- Cap API spending. Default: at most two NEW batches in any rolling 24 hours.
   if (select count(*) from public.scrollmind_batches
-      where created_at > now() - interval '24 hours') >= 2 and current_row.batch_no is null then
+      where batch_no > 1 and created_at > now() - interval '24 hours') >= 2 and current_row.batch_no is null then
     return query select 'daily_limit'::text, null::uuid;
     return;
   end if;
