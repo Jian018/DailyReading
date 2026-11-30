@@ -110,6 +110,7 @@
     save();
   }
   function play() {
+    if (!$('journalPanel').hidden) return;
     if (ended) { nextArticle(); return; }
     if (playing) return;
     closeWord();
@@ -348,6 +349,7 @@
       <button type="button" class="library-item" data-open-article="${a.id}"><span><small>${escapeHTML(CATEGORIES[a.category].label.toUpperCase())} · ${articleWords(a)} words</small><strong>${escapeHTML(a.title)}</strong><small>${escapeHTML(a.subtitle)}</small></span><span class="library-status">${state.read.includes(a.id) ? '● 已读' : '阅读 →'}</span></button>`).join('') : '<p class="library-empty">暂时没有符合条件的文章。换个关键词试试。</p>';
   }
   function changeCategory(key) {
+    window.dispatchEvent(new Event('scrollmind:read'));
     if (!CATEGORIES[key]) return;
     state.filter = key;
     const items = filteredArticles();
@@ -507,6 +509,7 @@
       const target = event.target.closest('[data-open-article]');
       if (!target) return;
       $('libraryDialog').close();
+      window.dispatchEvent(new Event('scrollmind:read'));
       renderArticle(target.dataset.openArticle);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -589,5 +592,16 @@
       save();
     }
   }
+  window.ScrollMind = {
+    pauseForJournal() { cancelNext(); stop(); closeWord(); },
+    saveJournalWord(item) {
+      const word = item.word.trim().toLowerCase();
+      if (!word || word.length > 100) throw new Error('Invalid vocabulary word.');
+      Object.defineProperty(state.words, word, { enumerable: true, configurable: true, writable: true,
+        value: { meaning: item.meaning_cn, phonetic: item.phonetic, example: item.example_sentence,
+          exampleTranslation: item.example_translation_cn, source: 'journal', savedAt: new Date().toISOString() } });
+      save(); renderStats(); toast('已加入 My Vocabulary（本机保存）');
+    }
+  };
   void init();
 })();

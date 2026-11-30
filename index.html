@@ -7,8 +7,10 @@
   <meta name="description" content="ScrollMind AI — B1 英文知识阅读器：读完共享的 30 篇文章后，管理员可重新生成整套文章。">
   <title>ScrollMind AI — Read something worth knowing</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="journal.css">
   <script src="content.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="journal.js" type="module"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -19,6 +21,7 @@
       <button type="button" class="side-link" id="navSaved"><span>♡</span> 我的收藏 <small id="savedCount">0</small></button>
       <button type="button" class="side-link" id="navLibrary"><span>▦</span> 文章目录 <small>30</small></button>
       <button type="button" class="side-link" id="navWords"><span>✎</span> 我的生词 <small id="wordCount">0</small></button>
+      <button type="button" class="side-link" id="navJournal"><span>▤</span> Journal <small>WRITE</small></button>
       <div class="side-sep"></div>
       <div class="sidebar-section-label">EXPLORE TOPICS</div>
       <div id="categoryList" class="category-list"></div>
@@ -34,7 +37,37 @@
         <div class="header-actions"><span class="level-tag">B1 · INTERMEDIATE</span><button type="button" class="icon-button" id="themeBtn" aria-label="切换深色模式" title="切换深色模式">◐</button></div>
       </header>
 
-      <div class="dashboard">
+      <section id="journalPanel" class="journal-panel" aria-labelledby="journalHeading" hidden>
+        <div class="journal-heading"><div><span class="eyebrow">ONE SENTENCE IS ENOUGH</span><h2 id="journalHeading">Your English Journal</h2><p>记录生活，慢慢进步。A little writing, every day.</p></div><button id="journalSignOut" type="button" class="text-button" hidden>Sign out</button></div>
+        <div id="journalAuth" class="insight-card journal-auth">
+          <h3>A private space for your words</h3><p>使用你的个人日记账号登录，保存私人日记。文章阅读仍然免费开放。</p>
+          <form id="journalLoginForm"><label for="journalEmail">Email</label><input id="journalEmail" type="email" autocomplete="username" maxlength="254" required><label for="journalPassword">Password</label><input id="journalPassword" type="password" autocomplete="current-password" maxlength="1024" required><button type="submit" class="journal-primary">Sign in</button></form>
+        </div>
+        <p id="journalStatus" role="status" aria-live="polite"></p>
+        <div id="journalWorkspace" hidden>
+          <div class="journal-account"><span id="journalIdentity"></span><label for="journalTimezone">Timezone</label><select id="journalTimezone"></select></div>
+          <nav class="journal-tabs" aria-label="Journal sections"><button type="button" id="journalTodayTab" class="active" aria-pressed="true">Today's Journal</button><button type="button" id="journalHistoryTab" aria-pressed="false">Journal History</button></nav>
+          <section id="journalEditor" class="insight-card journal-editor" aria-labelledby="journalDateLabel">
+            <div class="journal-editor-head"><div><span class="eyebrow" id="journalDateLabel"></span><h3 id="journalEntryTitle">A moment from your day</h3></div><button id="journalDelete" type="button" class="text-button" hidden>Delete entry</button></div>
+            <fieldset id="journalMood"><legend>How are you feeling? <small>Optional · tap again to clear</small></legend><div class="journal-moods"><button type="button" data-mood="1" aria-pressed="false">😞 <span>Low</span></button><button type="button" data-mood="2" aria-pressed="false">😕 <span>A little down</span></button><button type="button" data-mood="3" aria-pressed="false">😐 <span>Okay</span></button><button type="button" data-mood="4" aria-pressed="false">🙂 <span>Good</span></button><button type="button" data-mood="5" aria-pressed="false">😄 <span>Great</span></button></div></fieldset>
+            <div class="journal-prompts"><span>Need an idea? These are optional.</span><ul><li>What did you do today?</li><li>What did you learn today?</li><li>How do you feel today?</li></ul></div>
+            <label for="journalText">Your English writing</label><textarea id="journalText" maxlength="3000" rows="9" placeholder="Today I… One sentence is enough. Write freely." spellcheck="true" lang="en"></textarea>
+            <div class="journal-writing-meta"><span id="journalWordCount" aria-live="polite">0 words · 0 / 3,000 characters</span><span id="journalDraftStatus"></span></div>
+            <div id="journalConflict" class="journal-conflict" hidden><h4>Another saved version needs your attention</h4><p>Your local writing is still in the editor. Compare it with the saved version below before choosing.</p><pre id="journalServerText"></pre><button id="journalUseSaved" type="button">Use saved version</button><button id="journalKeepLocal" type="button">Keep my writing for the next save</button></div>
+            <p class="journal-privacy">Review sends this entry to OpenAI for English feedback. Drafts also stay in this browser for recovery. Only request a review when you are ready.</p>
+            <div class="journal-actions"><button type="button" id="journalSave" class="journal-secondary">Save Draft</button><button type="button" id="journalReview" class="journal-primary">Review with AI</button></div>
+            <p class="journal-note">Up to 3,000 characters · No minimum word count · Review allowance is enforced on the server.</p>
+            <div id="journalDeleteConfirm" class="journal-confirm" hidden><p>Delete this entry and its local recovery draft? This cannot be undone.</p><button id="journalConfirmDelete" type="button">Delete permanently</button><button id="journalCancelDelete" type="button">Cancel</button></div>
+          </section>
+          <section id="journalFeedback" aria-label="AI English review" hidden></section>
+          <section id="journalHistory" hidden>
+            <div id="journalStats" class="journal-stats"></div>
+            <div class="journal-history-grid"><section class="insight-card"><div class="journal-calendar-head"><button type="button" id="journalPreviousMonth" aria-label="Previous month">‹</button><h3 id="journalMonthLabel"></h3><button type="button" id="journalNextMonth" aria-label="Next month">›</button></div><div id="journalCalendar" class="journal-calendar" role="group" aria-label="Journal calendar"></div><p class="journal-note">Filled dates have saved writing. Select any date to view or write.</p></section>
+            <section class="insight-card"><label for="journalSearch">Search by date or title</label><input type="search" id="journalSearch" maxlength="120" placeholder="2026-11 or a journal title"><div id="journalHistoryList"></div><div class="journal-pagination"><button id="journalPreviousPage" type="button">Previous</button><span id="journalPageLabel"></span><button id="journalNextPage" type="button">Next</button></div></section></div>
+          </section>
+        </div>
+      </section>
+      <div class="dashboard" id="readingDashboard">
         <section class="reader-column" aria-label="阅读区">
           <div class="reader-toolbar">
             <div class="toolbar-left"><span class="live-indicator" id="liveDot"></span><span id="readingModeLabel">AUTO READING</span></div>
