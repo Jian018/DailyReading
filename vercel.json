@@ -1,4 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": { "api/generate.js": { "maxDuration": 300 }, "api/journal.js": { "maxDuration": 90 } }
+  "functions": { "api/generate.js": { "maxDuration": 300 }, "api/journal.js": { "maxDuration": 90 }, "api/docking.js": { "maxDuration": 120 } },
+  "rewrites": [
+    { "source": "/docking", "destination": "/marine/index.html" },
+    { "source": "/docking/:path*", "destination": "/marine/index.html" }
+  ],
+  "headers": [
+    { "source": "/docking", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }] },
+    { "source": "/docking/:path*", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }] },
+    { "source": "/marine/:path*", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }] },
+    { "source": "/api/docking", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }, { "key": "Cache-Control", "value": "private, no-store" }] }
+  ]
 }

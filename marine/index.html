@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive"><meta name="theme-color" content="#102d43">
+  <title>ScrollMind Marine · Docking Knowledge Centre</title>
+  <link rel="stylesheet" href="/marine/style.css"><script type="module" src="/marine/app.js"></script>
+</head>
+<body>
+  <div class="marine-shell">
+    <aside class="marine-sidebar" aria-label="Marine learning navigation">
+      <a class="marine-brand" href="/docking" data-route><span class="brand-symbol" aria-hidden="true">⌁</span><span>ScrollMind <b>Marine</b><small>DOCKING KNOWLEDGE CENTRE</small></span></a>
+      <div class="sidebar-caption">YOUR LEARNING CENTRE</div>
+      <nav id="marineNav">
+        <a href="/docking" data-route data-nav="home"><span>◫</span> Learning Home</a>
+        <a href="/docking/read" data-route data-nav="read"><span>▤</span> Reading Room</a>
+        <a href="/docking/modules" data-route data-nav="modules"><span>▦</span> Learning Modules</a>
+        <a href="/docking/dictionary" data-route data-nav="dictionary"><span>Aa</span> Technical Dictionary</a>
+        <a href="/docking/images" data-route data-nav="images"><span>▧</span> Visual Library</a>
+        <a href="/docking/vocabulary" data-route data-nav="vocabulary"><span>✦</span> My Vocabulary</a>
+        <a href="/docking/bookmarks" data-route data-nav="bookmarks"><span>♧</span> Bookmarks</a>
+        <a href="/docking/quiz" data-route data-nav="quiz"><span>◎</span> Knowledge Check</a>
+        <a href="/docking/progress" data-route data-nav="progress"><span>◴</span> Learning Progress</a>
+        <a href="/docking/tutor" data-route data-nav="tutor"><span>✳</span> Marine Tutor</a>
+        <a href="/docking/sources" data-route data-nav="sources"><span>▱</span> Source Library</a>
+        <a href="/docking/admin" data-route data-nav="admin" id="marineAdminLink" hidden><span>⚙</span> Content Studio</a>
+      </nav>
+      <div class="sidebar-footer"><span>READ. UNDERSTAND. APPLY.</span><p>Build the knowledge<br>behind the work.</p><small>Private learning space</small></div>
+    </aside>
+    <main class="marine-main">
+      <header class="marine-topbar"><div><span class="eyebrow">SCROLLMIND MARINE</span><p>Marine Docking Knowledge Centre</p></div><div class="topbar-actions"><span class="private-badge">PRIVATE CENTRE</span><button id="marineTheme" class="icon-button" type="button" aria-label="Toggle dark mode">◐</button><button id="marineLogout" class="quiet-button" type="button" hidden>Sign out</button></div></header>
+      <p id="marineStatus" class="marine-status" role="status" aria-live="polite"></p>
+      <section id="marineAuth" class="auth-card" hidden><div class="eyebrow">YOUR PRIVATE LEARNING SPACE</div><h1>Knowledge for the<br>work ahead.</h1><p>Sign in with your personal learning account.</p><p lang="zh-CN">使用你的个人账号，进入船舶坞修学习中心。</p><form id="marineLoginForm"><label for="marineEmail">Email</label><input id="marineEmail" type="email" autocomplete="username" maxlength="254" required><label for="marinePassword">Password</label><input id="marinePassword" type="password" autocomplete="current-password" maxlength="1024" required><button class="primary-button" type="submit">Sign in to learn</button></form></section>
+      <div id="marineView" aria-live="polite"></div>
+      <footer class="marine-footer"><span>ScrollMind Marine</span><span>Learning supports good questions. Approved plans and competent professionals guide real work.</span></footer>
+    </main>
+  </div>
+  <dialog id="marineWordDialog" class="marine-dialog" aria-labelledby="marineWordTitle"><button type="button" class="dialog-close" data-close-dialog="marineWordDialog" aria-label="Close vocabulary">×</button><div id="marineWordContent"></div></dialog>
+  <dialog id="marineImageDialog" class="marine-image-dialog" aria-label="Technical image viewer"><div class="image-dialog-toolbar"><strong id="marineImageTitle"></strong><div><button id="marineZoomOut" type="button" aria-label="Zoom out">−</button><button id="marineZoomIn" type="button" aria-label="Zoom in">＋</button><button id="marineImageTutor" type="button">Ask tutor</button><button id="marineImageFullscreen" type="button">Fullscreen</button><button type="button" data-close-dialog="marineImageDialog" aria-label="Close image">×</button></div></div><div id="marineImageCanvas" class="image-canvas"><img id="marineZoomImage" alt=""></div><p id="marineImageCaption"></p></dialog>
+  <dialog id="marineQuizDialog" class="marine-dialog quiz-dialog" aria-labelledby="marineQuizTitle"><button type="button" class="dialog-close" data-close-dialog="marineQuizDialog" aria-label="Close quiz">×</button><h2 id="marineQuizTitle">Check your understanding</h2><div id="marineQuizContent"></div></dialog>
+</body>
+</html>

@@ -5,7 +5,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const handlers = Object.fromEntries(await Promise.all(['auth', 'batch', 'progress', 'generate', 'journal', 'journal-auth'].map(async name => [name, (await import(`../api/${name}.js`)).default])));
+const handlers = Object.fromEntries(await Promise.all(['auth', 'batch', 'progress', 'generate', 'journal', 'journal-auth', 'docking'].map(async name => [name, (await import(`../api/${name}.js`)).default])));
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript; charset=utf-8' };
 const server = createServer(async (req, res) => {
   try {
@@ -25,9 +25,11 @@ const server = createServer(async (req, res) => {
       res.send = text => res.end(text);
       return await handler(req, res);
     }
-    const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    const isDocking = url.pathname === '/docking' || url.pathname.startsWith('/docking/');
+    const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : isDocking ? '/marine/index.html' : url.pathname);
+    if (isDocking || relative.startsWith('/marine/')) res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     const file = resolve(root, `.${relative}`);
-    const allowed = ['index.html', 'app.js', 'content.js', 'style.css', 'journal.js', 'journal.css', 'journal-shared.js'];
+    const allowed = ['index.html', 'app.js', 'content.js', 'style.css', 'journal.js', 'journal.css', 'journal-shared.js', 'marine/index.html', 'marine/app.js', 'marine/style.css'];
     if (!file.startsWith(root + sep) || !allowed.includes(relative.slice(1))) { res.writeHead(404); return res.end(); }
     const text = await readFile(file);
     const extension = file.slice(file.lastIndexOf('.'));

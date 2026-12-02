@@ -4,3 +4,6 @@
 .vercel/
 node_modules/
 .DS_Store
+private/
+docking-private/
+__pycache__/
