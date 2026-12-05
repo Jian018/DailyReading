@@ -10,9 +10,11 @@ const demoSettings = { model: 'gpt-4o-mini-tts', voice: 'coral', response_format
   instructions: 'Read the supplied English text verbatim in a clear, natural General American accent, at a comfortable pace.' };
 
 async function openai(path, key, body, userId, timeout = 55_000) {
+  const multipart = body instanceof FormData;
   const response = await fetch(`https://api.openai.com/v1/${path}`, {
-    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'OpenAI-Safety-Identifier': sha(userId) },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(timeout)
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'OpenAI-Safety-Identifier': sha(userId),
+      ...(multipart ? {} : { 'Content-Type': 'application/json' }) },
+    body: multipart ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeout)
   });
   if (!response.ok) throw new JournalError(response.status === 429 ? 429 : 502, 'OpenAI audio service is unavailable right now. Please try again.');
   return response;
@@ -22,6 +24,28 @@ async function quota(userId, operation) {
   if (await db('rpc/pronunciation_claim', { method: 'POST', body: { owner_id: userId, op: operation } }) !== true) {
     throw new JournalError(429, 'Pronunciation usage limit reached. Please try again later.');
   }
+}
+
+async function transcribeRecording(audio, key, userId) {
+  const form = new FormData();
+  form.set('model', 'gpt-transcribe');
+  form.set('file', new Blob([Buffer.from(audio, 'base64')], { type: 'audio/wav' }), 'recording.wav');
+  const response = await openai('audio/transcriptions', key, form, userId, 25_000);
+  const { text } = await response.json();
+  if (typeof text !== 'string' || text.length > 1500) throw new JournalError(502, 'The recording transcript could not be used.');
+  return text;
+}
+
+async function assess(target, transcript, audio, key, userId) {
+  await quota(userId, 'analyze');
+  const response = await openai('chat/completions', key, analysisRequest(target, transcript, audio), userId);
+  const result = (await response.json()).choices?.[0];
+  let assessment;
+  if (result?.finish_reason === 'stop') {
+    try { assessment = JSON.parse(result.message.content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
+    catch { /* Incomplete or malformed observations remain uncertain. */ }
+  }
+  return normalizeAssessment(assessment, target);
 }
 
 async function demonstration(target, userId, key) {
@@ -79,17 +103,26 @@ export default async function handler(req, res) {
     const target = parseTarget(body);
     if (action === 'demo') return json(res, 200, { audio: await demonstration(target, user.id, key) });
     if (typeof body.transcript !== 'string' || body.transcript.length > 1500) throw new JournalError(400, 'Invalid captured transcript.');
-    const audibleSignal = validateWav(body.audio);
-    if (!audibleSignal) return json(res, 200, normalizeAssessment(null, target));
+    if (!validateWav(body.audio)) return json(res, 200, { ...normalizeAssessment(null, target), recordingTooQuiet: true });
+    if (body.transcript.trim()) return json(res, 200, await assess(target, body.transcript, body.audio, key, user.id));
+
+    // Fallback uses the exact clip and receives no prompt, vocabulary, or reference text.
     await quota(user.id, action);
-    const response = await openai('chat/completions', key, analysisRequest(target, body.transcript, body.audio), user.id);
-    const result = (await response.json()).choices?.[0];
-    let assessment;
-    if (result?.finish_reason === 'stop') {
-      try { assessment = JSON.parse(result.message.content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
-      catch { /* Incomplete or malformed observations remain uncertain. */ }
+    let transcript;
+    try { transcript = await transcribeRecording(body.audio, key, user.id); }
+    catch (error) {
+      if (error.status === 429) throw new JournalError(429, 'Recording transcription is rate-limited. Please try again later.');
+      throw new JournalError(502, 'The recording was saved in this page, but transcription could not finish.');
     }
-    return json(res, 200, normalizeAssessment(assessment, target));
+    const transcription = { source: 'recording', text: transcript };
+    if (!transcript.trim()) return json(res, 200, { ...normalizeAssessment(null, target), transcription });
+    try {
+      return json(res, 200, { ...await assess(target, transcript, body.audio, key, user.id), transcription });
+    } catch (error) {
+      // Keep the recovered transcript even when the independent pronunciation assessment fails.
+      return json(res, 200, { ...normalizeAssessment(null, target), transcription,
+        analysisError: error instanceof JournalError ? error.message : 'Pronunciation assessment could not finish.' });
+    }
   } catch (error) {
     return json(res, error instanceof JournalError ? error.status : 503, { error: error instanceof JournalError ? error.message : 'Pronunciation service is temporarily unavailable. Try again shortly.' });
   }

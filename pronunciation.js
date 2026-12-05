@@ -131,7 +131,12 @@ function assessmentDetail(word, finding) {
 
 function transcriptLine(clip) {
   const line = element('p', '', 'pron-spoken');
-  if (!clip.transcript) { line.textContent = clip.final ? '这段没有识别到文字。' : '尚无完整转录。'; return line; }
+  if (!clip.transcript.trim()) {
+    line.textContent = clip.transcribing ? '正在用原始录音补转文字…' :
+      clip.transcriptionSource === 'recording' ? '录音补转仍未识别到文字。' :
+      clip.final ? '实时转录没有识别到文字。' : '尚无完整转录。';
+    return line;
+  }
   if (!clip.comparison) { line.append(element('span', clip.transcript, 'pron-uncertain')); return line; }
   let end = 0;
   for (const word of clip.comparison.spoken) {
@@ -160,7 +165,7 @@ function renderTranscript() {
   for (const [id, clip] of [...captured].sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))) {
     const row = element('div', '', 'pron-turn');
     row.dataset.sentenceId = id;
-    row.append(element('small', `第 ${id.slice(1)} 句${clip.assessment ? ` · ${verdict[clip.assessment.status]}` : ''}`), transcriptLine(clip));
+    row.append(element('small', `第 ${id.slice(1)} 句${clip.transcriptionSource === 'recording' ? ' · 录音补转' : ''}${clip.assessment ? ` · ${verdict[clip.assessment.status]}` : ''}`), transcriptLine(clip));
     if (clip.comparison?.omitted.length) {
       const note = element('p', '转录中可能漏读：', 'pron-note');
       for (const word of clip.comparison.omitted) {
@@ -282,14 +287,31 @@ async function nextSentence() {
 }
 
 async function analyze(clip) {
-  if (clip.final && clip.transcript.length <= 1500 && clip.transcript.trim()) clip.comparison = align(clip);
   if (!clip.blob?.size) { clip.error = '这句没有可分析的录音。'; return; }
-  if (!clip.final) { clip.error = '转录未完整返回，无法确认。请重新录制此句。'; return; }
+  const realtime = clip.final && clip.transcript.length <= 1500 && clip.transcript.trim();
+  if (realtime) clip.comparison = align(clip);
+  else {
+    clip.transcript = '';
+    clip.transcribing = true;
+    if (!taskTake) renderTranscript();
+  }
   try {
     const audio = await wavBase64(clip.blob);
     if (!clip.blob) return;
-    clip.assessment = await api({ action: 'analyze', sentenceId: clip.target.id, wordId: clip.target.wordId, reference: clip.target.text, transcript: clip.transcript, audio });
+    const { transcription, recordingTooQuiet, analysisError, ...assessment } = await api({ action: 'analyze',
+      sentenceId: clip.target.id, wordId: clip.target.wordId, reference: clip.target.text, transcript: clip.transcript, audio });
+    clip.assessment = assessment;
+    if (transcription?.source === 'recording') {
+      clip.transcript = transcription.text;
+      clip.transcriptionSource = 'recording';
+      clip.final = true;
+      if (clip.transcript.trim()) clip.comparison = align(clip);
+      else clip.error = '原始录音没有识别到清晰的语音，发音暂时无法确认。';
+    }
+    if (recordingTooQuiet) clip.error = '这段录音的声音太小，无法可靠检查。';
+    if (analysisError) clip.error = analysisError;
   } catch (error) { clip.error = error.message; }
+  finally { clip.transcribing = false; }
 }
 
 async function finish(message = '') {
@@ -435,7 +457,7 @@ function renderWorkshop() {
   live.id = 'pronPracticeLive';
   view.append(live);
   if (task.latest) {
-    view.append(element('p', `上次训练 · ${verdict[task.lastStatus]}${task.latest.error ? ` · ${task.latest.error}` : ''}`));
+    view.append(element('p', `上次训练 · ${verdict[task.lastStatus]}${task.latest.transcriptionSource === 'recording' ? ' · 录音补转' : ''}${task.latest.error ? ` · ${task.latest.error}` : ''}`));
     if (task.latest.url) view.append(player(task.latest.url, '上次练习录音'));
     view.append(transcriptLine(task.latest));
     if (task.latest.assessment) view.append(featureReport(task.latest.assessment));

@@ -1,4 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": { "api/generate.js": { "maxDuration": 300 }, "api/journal.js": { "maxDuration": 90 }, "api/pronunciation.js": { "maxDuration": 90 } }
+  "functions": { "api/generate.js": { "maxDuration": 300 }, "api/journal.js": { "maxDuration": 90 }, "api/pronunciation.js": { "maxDuration": 150 } }
 }

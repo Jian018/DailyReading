@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import handler from '../api/pronunciation.js';
 import { analysisRequest, FEATURES, normalizeAssessment, parseTarget, validateWav } from '../lib/pronunciation.js';
-import { alignTranscript, articleSentences, words } from '../pronunciation-shared.js';
+import { alignTranscript, articleSentences, WAV_RATE, words } from '../pronunciation-shared.js';
 
 test('sentence and occurrence IDs are stable and repeated words remain distinct', () => {
   const [first, second] = articleSentences('Think, think again.\n\nThink again.');
@@ -54,4 +55,94 @@ test('pronunciation rejects unsigned and cross-origin requests before reaching p
   }
   assert.equal(await request('http://localhost'), 401);
   assert.equal(await request('https://example.com'), 403);
+});
+
+function wavFixture(audible) {
+  const audio = Buffer.alloc(44 + WAV_RATE);
+  audio.write('RIFF'); audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write('WAVEfmt ', 8); audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20); audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(WAV_RATE, 24); audio.writeUInt32LE(WAV_RATE * 2, 28);
+  audio.writeUInt16LE(2, 32); audio.writeUInt16LE(16, 34);
+  audio.write('data', 36); audio.writeUInt32LE(audio.length - 44, 40);
+  if (audible) audio.writeInt16LE(200, 44);
+  return audio;
+}
+
+test('a missing realtime transcript falls back to the recorded WAV and keeps pronunciation assessment independent', async t => {
+  const speech = process.env.PRONUNCIATION_TEST_WAV ? readFileSync(process.env.PRONUNCIATION_TEST_WAV) : wavFixture(true);
+  assert.equal(validateWav(speech.toString('base64')), true);
+  const settings = { SUPABASE_URL: 'https://fixture.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-publishable',
+    SUPABASE_SECRET_KEY: 'sb_secret_test', OPENAI_API_KEY: 'test-openai-key' };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  Object.assign(process.env, settings);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const user = '10000000-0000-4000-8000-000000000001';
+  async function run({ realtime = '', fileText = 'What the reader said.', audio = speech, assessmentStatus = 200, fileStatus = 200 } = {}) {
+    const calls = [];
+    const stub = t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url.endsWith('/auth/v1/user')) return Response.json({ id: user });
+      if (url.endsWith('/rpc/pronunciation_claim')) {
+        assert.deepEqual(JSON.parse(options.body), { owner_id: user, op: 'analyze' });
+        calls.push('quota');
+        return Response.json(true);
+      }
+      if (url.endsWith('/audio/transcriptions')) {
+        calls.push('transcribe');
+        assert.deepEqual([...options.body.keys()], ['model', 'file']);
+        assert.equal(options.body.get('model'), 'gpt-transcribe');
+        assert.equal(options.headers['Content-Type'], undefined);
+        assert.deepEqual(Buffer.from(await options.body.get('file').arrayBuffer()), speech);
+        return Response.json({ text: fileText }, { status: fileStatus });
+      }
+      if (url.endsWith('/chat/completions')) {
+        calls.push('analyze');
+        const payload = JSON.parse(options.body);
+        const [context, clip] = payload.messages[1].content;
+        assert.equal(JSON.parse(context.text).transcript, realtime.trim() ? realtime : fileText);
+        assert.equal(clip.input_audio.data, audio.toString('base64'));
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] }, { status: assessmentStatus });
+      }
+      assert.fail(`Unexpected API call ${url}`);
+    });
+    const req = { method: 'POST', headers: { origin: 'http://localhost', host: 'localhost', cookie: 'scrollmind_journal_access=test' },
+      body: { action: 'analyze', sentenceId: 's1', reference: 'The original sentence.', transcript: realtime, audio: audio.toString('base64') } };
+    const res = { status(code) { this.code = code; }, setHeader() {}, send(json) { this.body = JSON.parse(json); } };
+    try { await handler(req, res); } finally { stub.mock.restore(); }
+    return { code: res.code, body: res.body, calls };
+  }
+
+  const fallback = await run();
+  assert.equal(fallback.code, 200);
+  assert.deepEqual(fallback.calls, ['quota', 'transcribe', 'quota', 'analyze']);
+  assert.deepEqual(fallback.body.transcription, { source: 'recording', text: 'What the reader said.' });
+
+  const recovered = await run({ assessmentStatus: 502 });
+  assert.equal(recovered.code, 200);
+  assert.equal(recovered.body.status, 'uncertain');
+  assert.ok(recovered.body.analysisError);
+  assert.deepEqual(recovered.body.transcription, fallback.body.transcription);
+
+  const empty = await run({ fileText: '   ' });
+  assert.deepEqual(empty.calls, ['quota', 'transcribe']);
+  assert.equal(empty.body.status, 'uncertain');
+
+  const providerFailure = await run({ fileStatus: 502 });
+  assert.equal(providerFailure.code, 502);
+  assert.deepEqual(providerFailure.calls, ['quota', 'transcribe']);
+
+  const live = await run({ realtime: 'Already received from the live service.' });
+  assert.deepEqual(live.calls, ['quota', 'analyze']);
+  assert.equal(live.body.transcription, undefined);
+
+  const silence = await run({ audio: wavFixture(false) });
+  assert.deepEqual(silence.calls, []);
+  assert.equal(silence.body.recordingTooQuiet, true);
+  assert.equal(silence.body.status, 'uncertain');
 });
