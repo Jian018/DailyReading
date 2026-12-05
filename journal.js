@@ -265,6 +265,7 @@ $('journalSignOut').addEventListener('click', async () => {
     $('journalText').value = ''; $('journalFeedback').replaceChildren(); $('journalHistoryList').replaceChildren();
     $('journalStats').replaceChildren(); $('journalCalendar').replaceChildren(); $('journalServerText').textContent = '';
     $('journalLoginForm').reset(); renderUser();
+    window.dispatchEvent(new Event('scrollmind:signout'));
     status('Signed out. Unfinished writing can be recovered when you sign in to the same account.');
   } catch (error) { status(error.message, true); }
   finally { setBusy(false); }

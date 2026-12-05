@@ -106,6 +106,8 @@ ScrollMind-AI-v2/
 
 ## 费用控制和安全设计
 
+美式发音训练的启用步骤、额度、录音隐私和真人语音验收清单见 [Pronunciation Training](docs/pronunciation.md)。
+
 - 默认在 Supabase SQL 中设置**滚动 24 小时最多创建 2 个全新批次**。这是服务端保护，不是前端伪造的计数；若想修改，编辑 `supabase/schema.sql` 中的 `>= 2` 并重新运行相应 SQL 函数。
 - `OPENAI_API_KEY`、`SUPABASE_SECRET_KEY`、`ADMIN_PASSWORD`、`SESSION_SECRET` 全都只放 **Vercel Server Environment Variables**。
 - 管理员密码只在点击「重新生成所有文章」后验证；临时 HttpOnly Cookie 会在该次操作结束时清除，前端不保存密码。

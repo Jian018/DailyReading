@@ -1,0 +1,45 @@
+.reading-mode-tabs { grid-column: 1 / -1; margin: 0; }
+#readingDashboard [hidden], #pronunciationPanel [hidden] { display: none !important; }
+#pronunciationPanel { grid-column: 1 / -1; min-width: 0; }
+.pron-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.pron-heading h2 { font-family: Georgia, serif; font-size: clamp(1.6rem, 3vw, 2.35rem); margin: 0; }
+.pron-heading p, .pron-note, .pron-status { color: var(--muted); font-size: .88rem; line-height: 1.65; }
+.pron-status { min-height: 1.5em; }
+.pron-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0 .6rem; }
+.pron-actions > button { min-height: 42px; }
+.pron-actions > button:disabled { opacity: .55; cursor: default; }
+.pron-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.pron-column, .pron-section { min-width: 0; padding: clamp(1rem, 2vw, 1.5rem); }
+.pron-column h3, .pron-section h3, .pron-section h4 { margin: 0 0 .8rem; }
+.pron-scroll { overflow: auto; overscroll-behavior: contain; height: clamp(20rem, 53vh, 40rem); padding: .2rem .4rem; }
+.pron-scroll > p { margin: 0 0 .8rem; }
+.pron-spoken, .pron-sentence { font-family: Georgia, serif; color: var(--textreader); font-size: 1.12rem; line-height: 1.7; overflow-wrap: anywhere; }
+.pron-sentence { appearance: none; display: inline; text-align: left; background: transparent; border: 0; padding: .12rem .3rem; border-radius: .3rem; }
+.pron-sentence[aria-pressed="true"] { background: var(--green-soft); }
+.pron-sentence:disabled { opacity: 1; cursor: default; }
+.pron-legend { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; font-size: .75rem; }
+.pron-legend span, .pron-word { border-radius: .3rem; padding: .13em .32em; }
+.pron-word { font: inherit; border: 0; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+button.pron-word { text-decoration: underline; text-underline-offset: .2em; }
+.pron-pass { background: #d8f0de; color: #185333; }
+.pron-issue { background: #f9dfe0; color: #8b252b; }
+.pron-difference { background: #fce8cc; color: #783a06; }
+.pron-uncertain { background: #e9ebec; color: #3c4a4e; }
+.pron-turn { padding: .7rem .1rem; border-bottom: 1px solid var(--line); }
+.pron-turn small { color: var(--muted); }
+.pron-turn p { margin: .3rem 0; }
+.pron-features { font-size: .85rem; line-height: 1.5; margin-top: .6rem; }
+.pron-features summary { cursor: pointer; }
+.pron-section { margin-top: 1rem; }
+.pron-section audio { display: block; max-width: 100%; margin: .4rem 0; }
+.pron-take { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .45rem 0; }
+.pron-dialog-body { padding: 1.4rem; }
+.pron-dialog-body h3 { margin-top: 0; }
+@media (max-width: 830px) {
+  .pron-grid { grid-template-columns: minmax(0, 1fr); }
+  .pron-scroll { height: clamp(13rem, 36vh, 22rem); }
+}
+@media (max-width: 520px) {
+  .pron-heading { flex-wrap: wrap; }
+  .reading-mode-tabs button { flex: 1; }
+}

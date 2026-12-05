@@ -8,9 +8,11 @@
   <title>ScrollMind AI — Read something worth knowing</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="journal.css">
+  <link rel="stylesheet" href="pronunciation.css">
   <script src="content.js" defer></script>
   <script src="app.js" defer></script>
   <script src="journal.js" type="module"></script>
+  <script src="pronunciation.js" type="module"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -68,6 +70,10 @@
         </div>
       </section>
       <div class="dashboard" id="readingDashboard">
+        <nav class="reading-mode-tabs journal-tabs" aria-label="Reading modes">
+          <button type="button" id="normalReadingMode" class="active" aria-pressed="true">Normal Reading</button>
+          <button type="button" id="pronunciationMode" aria-pressed="false">Pronunciation Training</button>
+        </nav>
         <section class="reader-column" aria-label="阅读区">
           <div class="reader-toolbar">
             <div class="toolbar-left"><span class="live-indicator" id="liveDot"></span><span id="readingModeLabel">AUTO READING</span></div>
@@ -101,6 +107,37 @@
           <section class="insight-card quiz-card" id="quizCard"><div class="card-heading"><span>CHECK YOUR UNDERSTANDING</span><span>◎</span></div><h2>读懂，比读快更重要。</h2><div id="quizArea"><p class="card-intro">每篇有 2 道理解题，看看你能否说出文章的重点。</p><button type="button" class="quiz-start" id="quizStartBtn">开始理解测验 ↗</button></div></section>
           <div class="reference-card"><span>READ FURTHER</span><p>这是一篇原创的 B1 阅读材料，延伸阅读可查看相关知识来源。</p><a id="referenceLink" target="_blank" rel="noopener noreferrer" href="https://www.nist.gov/">查看延伸阅读 ↗</a></div>
         </aside>
+        <section id="pronunciationPanel" aria-labelledby="pronunciationTitle" hidden>
+          <header class="pron-heading">
+            <div><h2 id="pronunciationTitle">American English Pronunciation Coach</h2>
+              <p>逐句朗读。读完一句，点击「下一句」标记分段。每段最多 40 秒，每次最多 3 分钟。</p></div>
+            <button type="button" id="pronSignIn" class="journal-secondary" hidden>使用 Journal 账号登录</button>
+          </header>
+          <p class="pron-note">开始后，音频会发送给 OpenAI 做实时转录与发音分析。本站仅在当前页面保留原始录音。</p>
+          <div class="pron-actions" role="group" aria-label="录音控制">
+            <button type="button" id="pronStart" class="journal-primary">开始录音</button>
+            <button type="button" id="pronPause" class="journal-secondary" disabled>暂停</button>
+            <button type="button" id="pronNext" class="journal-secondary" disabled>下一句</button>
+            <button type="button" id="pronStop" class="journal-secondary" disabled>结束并分析</button>
+          </div>
+          <p id="pronStatus" class="pron-status" role="status"></p>
+          <div class="pron-grid">
+            <section class="insight-card pron-column" aria-labelledby="pronArticleTitle">
+              <h3 id="pronArticleTitle"></h3>
+              <div id="pronArticle" class="pron-scroll" lang="en" tabindex="0" aria-label="文章原文。可选择从任一句开始。"></div>
+            </section>
+            <section class="insight-card pron-column" aria-labelledby="pronTranscriptTitle">
+              <h3 id="pronTranscriptTitle">Your Reading · 实际转录</h3>
+              <div class="pron-legend" aria-label="标记说明"><span class="pron-pass">音频通过</span><span class="pron-issue">发音问题</span><span class="pron-difference">文字差异</span><span class="pron-uncertain">未确认</span></div>
+              <div id="pronTranscript" class="pron-scroll" tabindex="0" aria-label="实时转录和分析结果"></div>
+            </section>
+          </div>
+          <section id="pronRecordings" class="insight-card pron-section" aria-label="原始录音" hidden></section>
+          <section id="pronWorkshop" class="insight-card pron-section" aria-labelledby="pronWorkshopTitle" hidden>
+            <h3 id="pronWorkshopTitle">Pronunciation Workshop</h3>
+            <div id="pronTask"></div>
+          </section>
+        </section>
       </div>
       <footer class="footer"><span>ScrollMind AI v2.0 · 30 shared B1 stories</span><span>Read slowly. Think deeply.</span></footer>
     </main>
@@ -111,6 +148,10 @@
     <div class="word-eyebrow">WORD EXPLORER</div><div id="popupWord" class="popup-word"></div><p id="popupMeaning"></p>
     <div class="popup-actions"><button type="button" id="saveWordBtn">＋ 收藏单词</button><a id="onlineDictionary" href="https://dictionary.cambridge.org/" target="_blank" rel="noopener noreferrer">在线词典 ↗</a></div>
   </div>
+
+  <dialog id="pronWordDialog" class="library-dialog" aria-labelledby="pronWordTitle">
+    <div class="pron-dialog-body"><h3 id="pronWordTitle" lang="en"></h3><div id="pronWordDetail"></div><form method="dialog"><button class="journal-secondary">关闭</button></form></div>
+  </dialog>
 
   <dialog id="libraryDialog" class="library-dialog" aria-labelledby="libraryTitle">
     <div class="dialog-header"><div><span class="eyebrow">READING LIBRARY</span><h2 id="libraryTitle">探索 30 篇有价值的文章</h2></div><button type="button" class="icon-button" id="closeLibraryBtn" aria-label="关闭文章目录">×</button></div>

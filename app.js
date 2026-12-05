@@ -110,7 +110,7 @@
     save();
   }
   function play() {
-    if (!$('journalPanel').hidden) return;
+    if (!$('journalPanel').hidden || !$('pronunciationPanel').hidden) return;
     if (ended) { nextArticle(); return; }
     if (playing) return;
     closeWord();
@@ -234,6 +234,7 @@
     renderQuizIntro();
     updateProgress();
     save();
+    window.dispatchEvent(new Event('scrollmind:article'));
     play();
   }
 
@@ -532,6 +533,7 @@
       }
     });
     $('readingViewport').addEventListener('scroll', () => {
+      if (!$('pronunciationPanel').hidden) return;
       updateProgress();
       if (!ended && atBottom()) finishArticle();
     }, { passive: true });
@@ -559,6 +561,7 @@
     $('closeAdminBtn').addEventListener('click', () => $('adminDialog').close());
     $('themeBtn').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; document.body.classList.toggle('dark', state.theme === 'dark'); save(); });
     document.addEventListener('keydown', (event) => {
+      if (!$('pronunciationPanel').hidden) return;
       if (event.code !== 'Space' || event.repeat || $('libraryDialog').open || !['BODY', 'MAIN'].includes(document.activeElement.tagName)) return;
       event.preventDefault(); playing ? stop() : play();
     });
@@ -593,7 +596,10 @@
     }
   }
   window.ScrollMind = {
-    pauseForJournal() { cancelNext(); stop(); closeWord(); },
+    pronunciationArticle() { return { ...currentArticle(), batch: state.batch }; },
+    pauseForPronunciation() { const wasPlaying = playing; cancelNext(); stop(); closeWord(); return wasPlaying; },
+    resumeAfterPronunciation() { if (!ended) play(); },
+    pauseForJournal() { cancelNext(); stop(); closeWord(); window.dispatchEvent(new Event('scrollmind:journal')); },
     saveJournalWord(item) {
       const word = item.word.trim().toLowerCase();
       if (!word || word.length > 100) throw new Error('Invalid vocabulary word.');
