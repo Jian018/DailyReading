@@ -2,7 +2,7 @@
 
 新增 **English Journal**：邮箱和密码登录、私人英文日记、草稿恢复、AI 双语反馈、日历和历史记录。个人使用时在 Supabase 手动创建并确认账号，无需配置验证码邮件。现有文章、阅读进度与管理员功能保持原有行为。配置说明、上线步骤、改动清单和测试结果见 [English Journal implementation](docs/english-journal.md)。
 
-沿用原来的 ScrollMind AI UI，只保留一套当前文章。文章真正滚动到底后才计入完成数量。进度按钮会显示 `0/30`、`1/30`……；在 `30/30` 前保持灰色且不能点击，达到 `30/30` 后变成「重新生成所有文章」。点击后才要求管理员密码，验证成功才使用 OpenAI API 生成 30 篇新文章并替换当前整套文章。
+沿用原来的 ScrollMind AI UI。读到底会停留在当前文章；点击 **Next Article → Confirm & Continue** 后才计入完成数量。进度按钮达到 `30/30` 后可用管理员密码生成下一套文章。生成成功后点击 **Open new daily set** 打开新文章。
 
 当前 30 篇文章和已读记录都保存在同一个 Supabase 数据库中，因此不同手机打开同一网站时会看到同一套文章和同一个完成数量。
 
@@ -95,7 +95,7 @@ ScrollMind-AI-v2/
 ## Step 5 — 测试「30/30 后重新生成」
 
 1. 打开网站，先确认右侧按钮显示 `0/30`；不同手机打开同一网址时应看到相同数字。
-2. 点击「下一篇」不会增加数量。把一篇文章真正滚动到底，数字才会变为 `1/30`。
+2. 滚动到底或取消完成弹窗都不会增加数量。点击 **Next Article → Confirm & Continue**，数字才会变为 `1/30`。
 3. 在 `30/30` 前，按钮一直为灰色，点击没有任何功能。
 4. 读完全部 30 篇后，按钮变为 `30/30 · 重新生成所有文章`。
 5. 点击按钮后才出现管理员密码框。输入 Vercel 中设置的 `ADMIN_PASSWORD`，后端生成 3 组、每组 10 篇，共 30 篇。
@@ -106,7 +106,7 @@ ScrollMind-AI-v2/
 
 ## 费用控制和安全设计
 
-美式发音训练的启用步骤、额度、录音隐私和真人语音验收清单见 [Pronunciation Training](docs/pronunciation.md)。
+连续语音训练、自定义文章和学习历史的启用步骤及真人语音验收清单见 [Pronunciation Training](docs/pronunciation.md)。
 
 - 默认在 Supabase SQL 中设置**滚动 24 小时最多创建 2 个全新批次**。这是服务端保护，不是前端伪造的计数；若想修改，编辑 `supabase/schema.sql` 中的 `>= 2` 并重新运行相应 SQL 函数。
 - `OPENAI_API_KEY`、`SUPABASE_SECRET_KEY`、`ADMIN_PASSWORD`、`SESSION_SECRET` 全都只放 **Vercel Server Environment Variables**。

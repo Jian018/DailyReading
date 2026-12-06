@@ -13,6 +13,7 @@
   <script src="app.js" defer></script>
   <script src="journal.js" type="module"></script>
   <script src="pronunciation.js" type="module"></script>
+  <script src="learning.js" type="module"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -22,6 +23,7 @@
       <button type="button" class="side-link active" id="navRead"><span>◫</span> 阅读空间 <small>READ</small></button>
       <button type="button" class="side-link" id="navSaved"><span>♡</span> 我的收藏 <small id="savedCount">0</small></button>
       <button type="button" class="side-link" id="navLibrary"><span>▦</span> 文章目录 <small>30</small></button>
+      <button type="button" class="side-link" id="navCustom"><span>＋</span> Custom Article</button>
       <button type="button" class="side-link" id="navWords"><span>✎</span> 我的生词 <small id="wordCount">0</small></button>
       <button type="button" class="side-link" id="navJournal"><span>▤</span> Journal <small>WRITE</small></button>
       <div class="side-sep"></div>
@@ -77,7 +79,7 @@
         <section class="reader-column" aria-label="阅读区">
           <div class="reader-toolbar">
             <div class="toolbar-left"><span class="live-indicator" id="liveDot"></span><span id="readingModeLabel">AUTO READING</span></div>
-            <div class="toolbar-right"><button type="button" class="text-button" id="restartBtn" title="从文章开头重新开始">↺ <span>重头阅读</span></button><button type="button" class="text-button" id="nextBtn">下一篇 →</button></div>
+            <div class="toolbar-right"><button type="button" class="text-button" id="newDaily" hidden>Open new daily set</button><button type="button" class="text-button" id="restartBtn" title="从文章开头重新开始">↺ <span>重头阅读</span></button></div>
           </div>
 
           <div class="reader-frame" id="readerFrame">
@@ -88,8 +90,8 @@
             <div class="edge-fade-top" aria-hidden="true"></div>
             <div class="edge-fade-bottom" aria-hidden="true"></div>
             <div class="finish-notice hidden" id="finishNotice" role="status" aria-live="polite">
-              <div><strong>✦ Well read!</strong><span id="finishSubtitle">阅读完成，正在准备下一篇…</span></div>
-              <div class="finish-actions"><button type="button" id="finishQuizBtn">理解测验</button><button type="button" id="finishNextBtn">下一篇 →</button></div>
+              <div><strong>✦ Well read!</strong><span id="finishSubtitle">可以继续复习，准备好时再完成这篇。</span></div>
+              <div class="finish-actions"><button type="button" id="finishQuizBtn">理解测验</button><button type="button" id="finishNextBtn">Next Article</button></div>
             </div>
           </div>
 
@@ -99,6 +101,8 @@
             <button class="bookmark-button" type="button" id="bookmarkBtn" aria-label="收藏当前文章" title="收藏当前文章">♡</button>
           </div>
           <div class="reading-hint"><span>小提示</span> 点击 <u>带下划线的英文词汇</u> 查看中文释义；点击其他单词可以打开在线词典。按空格可暂停或继续。</div>
+          <p id="readingCompletionState" class="pron-note"></p>
+          <button type="button" id="nextBtn" class="journal-secondary reading-next">Next Article</button>
         </section>
 
         <aside class="insights-column" aria-label="学习助手">
@@ -110,17 +114,32 @@
         <section id="pronunciationPanel" aria-labelledby="pronunciationTitle" hidden>
           <header class="pron-heading">
             <div><h2 id="pronunciationTitle">American English Pronunciation Coach</h2>
-              <p>逐句朗读。读完一句，点击「下一句」标记分段。每段最多 40 秒，每次最多 3 分钟。</p></div>
+              <p>按自己的节奏读。停顿只会提交当前语音片段；读完后点击 Finish &amp; Review。</p></div>
             <button type="button" id="pronSignIn" class="journal-secondary" hidden>使用 Journal 账号登录</button>
           </header>
-          <p class="pron-note">开始后，音频会发送给 OpenAI 做实时转录与发音分析。本站仅在当前页面保留原始录音。</p>
+          <p class="pron-note">录音由 OpenAI 转录与分析。确认完成文章后，原始录音可保存在本设备。</p>
+          <div class="insight-card voice-monitor">
+            <div id="pronOrb" class="voice-orb" aria-hidden="true"></div>
+            <div class="voice-readout">
+              <div><strong id="pronMicState">麦克风未开启</strong> · <span id="pronConnection">OpenAI 未连接</span></div>
+              <canvas id="pronWave" width="560" height="60" aria-label="真实麦克风波形"></canvas>
+              <div>输入音量 <meter id="pronVolume" min="0" max="1" value="0"></meter> <span id="pronTimer">0:00</span></div>
+            </div>
+          </div>
           <div class="pron-actions" role="group" aria-label="录音控制">
-            <button type="button" id="pronStart" class="journal-primary">开始录音</button>
-            <button type="button" id="pronPause" class="journal-secondary" disabled>暂停</button>
-            <button type="button" id="pronNext" class="journal-secondary" disabled>下一句</button>
-            <button type="button" id="pronStop" class="journal-secondary" disabled>结束并分析</button>
+            <button type="button" id="pronStart" class="journal-primary">Start Reading</button>
+            <button type="button" id="pronMute" class="journal-secondary" disabled>Mute</button>
+            <button type="button" id="pronPause" class="journal-secondary" disabled>Pause</button>
+            <button type="button" id="pronStop" class="journal-secondary" disabled>Finish &amp; Review</button>
+            <button type="button" id="pronPlayback" class="journal-secondary" disabled>Playback Recording</button>
           </div>
           <p id="pronStatus" class="pron-status" role="status"></p>
+          <details class="insight-card voice-diagnostics">
+            <summary>Audio Diagnostics</summary>
+            <dl id="pronDiagnostics"></dl>
+            <button type="button" id="pronTest" class="journal-secondary">Test Microphone · 5s</button>
+            <div id="pronTestPlayback"></div>
+          </details>
           <div class="pron-grid">
             <section class="insight-card pron-column" aria-labelledby="pronArticleTitle">
               <h3 id="pronArticleTitle"></h3>
@@ -137,6 +156,8 @@
             <h3 id="pronWorkshopTitle">Pronunciation Workshop</h3>
             <div id="pronTask"></div>
           </section>
+          <p id="pronProgressState" class="pron-note"></p>
+          <button type="button" id="pronNextArticle" class="journal-secondary reading-next">Next Article</button>
         </section>
       </div>
       <footer class="footer"><span>ScrollMind AI v2.0 · 30 shared B1 stories</span><span>Read slowly. Think deeply.</span></footer>
@@ -158,6 +179,45 @@
     <div class="library-search"><input id="librarySearch" type="search" autocomplete="off" placeholder="搜索主题、英文标题、关键词…" aria-label="搜索文章"><select id="libraryFilter" aria-label="过滤文章类型"><option value="all">全部主题</option><option value="technology">AI / Technology</option><option value="psychology">Psychology</option><option value="business">Business / Money</option><option value="science">Science / History</option><option value="growth">Personal Growth</option></select></div>
     <div id="libraryItems" class="library-items"></div>
     <div class="dialog-footer"><span id="libraryResultCount"></span><span>绿色圆点代表已阅读 · 当前批次</span></div>
+  </dialog>
+
+  <dialog id="completionDialog" class="admin-dialog" aria-labelledby="completionTitle">
+    <div class="pron-dialog-body">
+      <h2 id="completionTitle">Complete this article?</h2>
+      <p>Are you sure you have finished reading this article? Your learning progress will be saved before moving to the next article.</p>
+      <p id="completionWarning" class="pron-note"></p>
+      <p id="completionStatus" role="status"></p>
+      <div class="pron-actions">
+        <button type="button" id="completionCancel" class="journal-secondary">Cancel</button>
+        <button type="button" id="completionConfirm" class="journal-primary">Confirm &amp; Continue</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="articleLibrary" class="library-dialog" aria-labelledby="myArticlesTitle">
+    <div class="dialog-header"><h2 id="myArticlesTitle">My Articles</h2><button type="button" id="myArticlesClose" class="icon-button" aria-label="关闭">×</button></div>
+    <div class="pron-dialog-body">
+      <nav class="journal-tabs" aria-label="Article categories">
+        <button type="button" id="myDaily">Daily Reading</button>
+        <button type="button" data-articles="custom">Custom Articles</button>
+        <button type="button" data-articles="drafts">Drafts</button>
+        <button type="button" data-articles="completed">Completed Articles</button>
+      </nav>
+      <div class="pron-actions"><button type="button" id="newDraft" class="journal-primary">New Draft</button>
+        <button type="button" id="draftSignIn" class="journal-secondary" hidden>使用 Journal 账号登录</button></div>
+      <p id="draftStatus" class="pron-note" role="status"></p>
+      <div id="myArticleItems" class="library-items"></div>
+      <form id="draftEditor" class="draft-editor" hidden>
+        <label for="draftTitle">Article Title</label>
+        <input id="draftTitle" maxlength="160" placeholder="Untitled Article">
+        <label for="draftContent">Article Content</label>
+        <textarea id="draftContent" maxlength="16000" rows="12" lang="en" spellcheck="false" required></textarea>
+        <small id="draftCounts"></small>
+        <div class="pron-actions"><button type="submit" class="journal-secondary">Save Draft</button>
+          <button type="button" id="draftStart" class="journal-primary">Start Reading</button>
+          <button type="button" id="draftDelete" class="journal-secondary">Delete Draft</button></div>
+      </form>
+    </div>
   </dialog>
 
   <dialog id="adminDialog" class="admin-dialog" aria-labelledby="adminTitle">

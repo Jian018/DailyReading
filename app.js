@@ -39,7 +39,8 @@
   let lastFrame = 0;
   let animation = 0;
   let ended = false;
-  let nextTimer = null;
+  let activeCustom = null, visitId, visitSeconds = 0, visitWords = new Set(), completing = false, completedVisit = null, nextDailySet = null;
+  let lastInteraction = performance.now(), beforeCompletionPlaying = false;
   let toastTimer = null;
   let secondsFraction = 0;
   let scrollFloat = 0;
@@ -52,7 +53,8 @@
   const canUseApi = location.protocol === 'https:' || location.hostname === 'localhost';
 
   function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch { /* file:// storage may be blocked in some browsers */ } }
-  function currentArticle() { return ARTICLES.find((a) => a.id === state.articleId) || ARTICLES[0]; }
+  function currentArticle() { return activeCustom || ARTICLES.find((a) => a.id === state.articleId) || ARTICLES[0]; }
+  function mayNavigate() { return !completing && window.ScrollMindVoice?.canNavigate() !== false; }
   function filteredArticles() { return state.filter === 'all' ? ARTICLES : ARTICLES.filter((a) => a.category === state.filter); }
   function articleWords(a) { return (a.body.match(/\b[A-Za-z]+(?:['’][A-Za-z]+)*\b/g) || []).length; }
   function formatReadTime(a) { return Math.max(1, Math.ceil(articleWords(a) / state.wpm)); }
@@ -85,7 +87,7 @@
   function wordify(text, vocab) {
     // Match multi-word glossary entries first, then single words. No external dictionary required.
     const phrases = Object.keys(vocab).sort((a, b) => b.length - a.length).map(escapeRegex);
-    const regex = new RegExp(`\\b(?:${phrases.join('|')}|[A-Za-z]+(?:['’][A-Za-z]+)*)\\b`, 'gi');
+    const regex = new RegExp(`\\b(?:${[...phrases, "[A-Za-z]+(?:['’][A-Za-z]+)*"].join('|')})\\b`, 'gi');
     let result = '', position = 0, match;
     while ((match = regex.exec(text))) {
       result += escapeHTML(text.slice(position, match.index));
@@ -97,7 +99,6 @@
     return result + escapeHTML(text.slice(position));
   }
 
-  function cancelNext() { if (nextTimer !== null) { clearTimeout(nextTimer); nextTimer = null; } }
   function stop() {
     playing = false;
     lastFrame = 0;
@@ -111,7 +112,7 @@
   }
   function play() {
     if (!$('journalPanel').hidden || !$('pronunciationPanel').hidden) return;
-    if (ended) { nextArticle(); return; }
+    if (ended) { restartArticle(); return; }
     if (playing) return;
     closeWord();
     playing = true;
@@ -167,35 +168,72 @@
     const max = Math.max(1, node.scrollHeight - node.clientHeight);
     $('progressFill').style.width = `${Math.min(100, Math.max(0, node.scrollTop / max * 100))}%`;
   }
-  async function finishArticle() {
+  function finishArticle() {
     if (ended) return;
     ended = true;
     stop();
     $('finishNotice').classList.remove('hidden');
-    $('finishSubtitle').textContent = '正在保存已读记录…';
+    $('finishSubtitle').textContent = '可以继续复习，准备好时再完成这篇。';
+  }
+  function requestCompletion() {
+    if (!mayNavigate() || $('completionDialog').open) return;
+    beforeCompletionPlaying = playing;
+    if (playing) stop();
+    const voice = window.ScrollMindVoice?.snapshot();
+    $('completionWarning').textContent = voice?.pending
+      ? voice.pending + ' 项发音纠正尚未完成。你仍可确认完成阅读。'
+      : 'Reading Completed 和 Pronunciation Completed 独立记录。';
+    $('completionStatus').textContent = '';
+    $('completionDialog').showModal();
+  }
+  function showCompletion(record) {
+    $('readingCompletionState').textContent = 'Reading Completed · ' +
+      (record.pronunciation_completed ? 'Pronunciation Completed' : 'Pronunciation Incomplete');
+  }
+  async function confirmCompletion() {
+    if (completing || window.ScrollMindVoice?.canNavigate() === false) return;
+    const article = currentArticle();
+    if (!article) return;
+    completing = true;
+    beforeCompletionPlaying = false;
+    $('completionConfirm').disabled = true; $('completionCancel').disabled = true;
+    stop();
+    const voice = window.ScrollMindVoice?.snapshot() || { seconds: 0, completed: false, recordings: [] };
+    const { recordings, ...report } = voice;
+    const batch = article.custom ? null : article.batch || state.batch;
     try {
-      await recordArticleRead(state.articleId);
-      if (isBatchComplete()) {
-        $('finishSubtitle').textContent = '30 / 30 已完成！现在可以重新生成所有文章。';
-      } else {
-        $('finishSubtitle').textContent = '6 秒后自动进入下一篇 · 也可以先做理解测验';
-        nextTimer = setTimeout(() => { nextTimer = null; nextArticle(); }, 6000);
+      $('completionStatus').textContent = '正在保存学习记录…';
+      if (!completedVisit) {
+        completedVisit = await window.ScrollMindLearning.complete(visitId, {
+          article_id: article.id, title: article.title, batch_no: batch,
+          reading_seconds: Math.min(86400, Math.round(visitSeconds + voice.seconds)),
+          pronunciation_completed: voice.completed,
+          payload: { voice: report, vocabulary: [...visitWords].map(word => ({ word, ...state.words[word] })),
+            ...(article.custom ? { articleBody: article.body } : {}) }
+        }, recordings);
+        window.ScrollMindVoice?.markArchived(completedVisit.owner, visitId);
       }
+      showCompletion(completedVisit);
+      if (batch !== null) await recordArticleRead(article.id, batch);
+      let next, nextCustom;
+      if (article.custom) nextCustom = window.ScrollMindLearning.nextCustom(article.id);
+      else if (batch === state.batch) {
+        const items = filteredArticles();
+        const index = items.findIndex(item => item.id === article.id);
+        if (items.length > 1 && index >= 0) next = items[(index + 1) % items.length];
+      }
+      if (nextCustom) renderCustom(nextCustom);
+      else if (next) renderArticle(next.id);
+      else toast('已保存完成记录。你可以留在这篇继续复习。');
+      $('completionDialog').close();
     } catch (error) {
-      ended = false;
-      $('finishSubtitle').textContent = '已读记录保存失败，请稍后重试。';
-      toast(error.message);
+      $('completionStatus').textContent = error.message || '保存或加载失败，请重试。';
+    } finally {
+      completing = false;
+      $('completionConfirm').disabled = false; $('completionCancel').disabled = false;
     }
   }
-  function nextArticle(direction = 1) {
-    cancelNext();
-    const items = filteredArticles();
-    if (!items.length) return;
-    const index = Math.max(0, items.findIndex((a) => a.id === state.articleId));
-    renderArticle(items[(index + direction + items.length) % items.length].id);
-  }
   function restartArticle() {
-    cancelNext();
     ended = false;
     $('finishNotice').classList.add('hidden');
     $('readingViewport').scrollTop = 0;
@@ -204,16 +242,19 @@
     play();
   }
 
-  function renderArticle(id) {
+  function renderArticle(id, override = null) {
     stop();
-    cancelNext();
     closeWord();
     ended = false;
     $('finishNotice').classList.add('hidden');
-    const article = ARTICLES.find((a) => a.id === id) || ARTICLES[0];
-    state.articleId = article.id;
-    if (state.filter !== 'all' && state.filter !== article.category) state.filter = 'all';
-    const category = CATEGORIES[article.category];
+    activeCustom = override;
+    const article = override || ARTICLES.find((a) => a.id === id) || ARTICLES[0];
+    if (!override) state.articleId = article.id;
+    if (!override && state.filter !== 'all' && state.filter !== article.category) state.filter = 'all';
+    const category = article.custom ? { label: 'Custom Article' } : CATEGORIES[article.category];
+    visitId = globalThis.crypto.randomUUID(); visitSeconds = 0; visitWords = new Set(); completedVisit = null;
+    lastInteraction = performance.now();
+    $('readingCompletionState').textContent = '';
     $('readingContent').innerHTML = `
       <div class="story-meta"><span class="story-pill">${escapeHTML(category.label.toUpperCase())}</span><span class="story-duration">${articleWords(article)} WORDS · ~${formatReadTime(article)} MIN READ · B1</span></div>
       <h2>${escapeHTML(article.title)}</h2>
@@ -223,13 +264,18 @@
       <p class="story-takeaway">READING PROMPT · Can you explain the main idea of this article in one sentence?</p>`;
     $('readingViewport').scrollTop = 0;
     scrollFloat = 0;
-    $('referenceLink').href = article.source.url;
-    $('referenceLink').textContent = `${article.source.name} ↗`;
+    $('referenceLink').closest('.reference-card').classList.toggle('hidden', !article.source);
+    if (article.source) {
+      $('referenceLink').href = article.source.url;
+      $('referenceLink').textContent = `${article.source.name} ↗`;
+    }
     $('bookmarkBtn').classList.toggle('active', state.saved.includes(id));
     $('bookmarkBtn').textContent = state.saved.includes(id) ? '♥' : '♡';
     $('bookmarkBtn').setAttribute('aria-pressed', String(state.saved.includes(id)));
     renderCategories();
     renderVocabulary(article);
+    $('quizCard').classList.toggle('hidden', !article.quiz.length);
+    $('finishQuizBtn').hidden = !article.quiz.length;
     quiz = { active: false, index: 0, score: 0, answered: false };
     renderQuizIntro();
     updateProgress();
@@ -238,12 +284,17 @@
     play();
   }
 
+  function renderCustom(item) {
+    renderArticle(item.id, { id: item.id, custom: true, title: item.title.trim() || 'Untitled Article',
+      body: item.content, subtitle: '', vocab: {}, quiz: [] });
+  }
+
   function renderVocabulary(article) {
     $('vocabList').innerHTML = Object.entries(article.vocab).map(([word, meaning]) => `
       <button type="button" class="vocab-row" data-vocab="${escapeHTML(word)}"><strong>${escapeHTML(word)}</strong><span>${escapeHTML(meaning)} ↗</span></button>`).join('');
   }
   function toggleBookmark() {
-    const id = state.articleId;
+    const id = currentArticle().id;
     if (state.saved.includes(id)) { state.saved = state.saved.filter((x) => x !== id); toast('已取消收藏'); }
     else { state.saved.push(id); toast('文章已加入收藏'); }
     save(); renderStats();
@@ -253,7 +304,6 @@
   }
 
   function showWord(word, anchor) {
-    cancelNext();
     stop();
     const article = currentArticle();
     const meaning = article.vocab[word.toLowerCase()] || state.words[word.toLowerCase()]?.meaning || null;
@@ -275,6 +325,7 @@
     if (!currentPopup) return;
     const { word, meaning } = currentPopup;
     state.words[word] = { meaning: meaning || '待查', savedAt: new Date().toISOString() };
+    visitWords.add(word);
     save(); renderStats(); $('saveWordBtn').textContent = '✓ 已收藏'; toast('已加入本地单词本');
   }
 
@@ -283,7 +334,8 @@
     $('quizArea').innerHTML = `<p class="card-intro">每篇有 2 道理解题，帮你确认是否真的读懂。</p>${previous ? `<p class="quiz-feedback">上次得分：<strong>${previous.score} / ${previous.total}</strong></p>` : ''}<button type="button" class="quiz-start" data-quiz-start="1">${previous ? '重新挑战理解测验 ↗' : '开始理解测验 ↗'}</button>`;
   }
   function startQuiz() {
-    cancelNext(); stop(); closeWord();
+    if (!currentArticle().quiz.length) return;
+    stop(); closeWord();
     quiz = { active: true, index: 0, score: 0, answered: false };
     renderQuizQuestion();
     $('quizCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -319,6 +371,7 @@
   }
 
   function openLibrary(savedOnly = false, wordsOnly = false) {
+    if (!mayNavigate()) return;
     libraryOnlySaved = savedOnly;
     libraryWordsMode = wordsOnly;
     $('librarySearch').value = '';
@@ -350,6 +403,7 @@
       <button type="button" class="library-item" data-open-article="${a.id}"><span><small>${escapeHTML(CATEGORIES[a.category].label.toUpperCase())} · ${articleWords(a)} words</small><strong>${escapeHTML(a.title)}</strong><small>${escapeHTML(a.subtitle)}</small></span><span class="library-status">${state.read.includes(a.id) ? '● 已读' : '阅读 →'}</span></button>`).join('') : '<p class="library-empty">暂时没有符合条件的文章。换个关键词试试。</p>';
   }
   function changeCategory(key) {
+    if (!mayNavigate()) return;
     window.dispatchEvent(new Event('scrollmind:read'));
     if (!CATEGORIES[key]) return;
     state.filter = key;
@@ -395,7 +449,7 @@
     if (!response.ok) throw new Error('无法同步阅读进度。');
     applySharedProgress((await response.json()).read);
   }
-  async function recordArticleRead(articleId) {
+  async function recordArticleRead(articleId, batch = state.batch) {
     if (!canUseApi) {
       if (!state.read.includes(articleId)) state.read.push(articleId);
       save();
@@ -405,36 +459,49 @@
     const response = await fetch('/api/progress', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ batch: state.batch, articleId })
+      body: JSON.stringify({ batch, articleId })
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '无法保存阅读进度。');
-    applySharedProgress(data.read);
+    if (batch === state.batch) applySharedProgress(data.read);
   }
-  async function switchBatch(number, articles, announce = true) {
-    if (!Array.isArray(articles) || articles.length !== 30) return false;
-    cancelNext();
+  async function switchBatch(number, articles, explicit = false) {
+    if (!Array.isArray(articles) || articles.length !== 30 || !mayNavigate()) return false;
+    const currentVisit = visitId;
+    const response = await fetch('/api/progress?batch=' + number);
+    if (!response.ok) throw new Error('无法同步阅读进度。');
+    const { read } = await response.json();
+    if (!mayNavigate() || visitId !== currentVisit || (!explicit && activeCustom)) return false;
     stop();
     ARTICLES = articles;
     state.batch = number;
     state.highestBatch = Math.max(state.highestBatch, number);
     state.filter = 'all';
-    await syncSharedProgress();
-    state.articleId = articles.find(a => !state.read.includes(a.id))?.id || articles[0].id;
+    applySharedProgress(read);
+    state.articleId = articles.find(a => a.id === state.articleId)?.id || articles[0].id;
     renderStats();
     renderArticle(state.articleId);
-    if (announce) toast('已同步数据库中的 30 篇文章');
+    nextDailySet = null;
+    $('newDaily').hidden = true;
     return true;
   }
-  async function loadLatestSharedArticles(announce = false) {
+  async function loadLatestSharedArticles(initial = false) {
     if (!canUseApi) return false;
     const latest = await getLatestPublishedBatch();
     if (latest.number === state.batch && ARTICLES !== INITIAL_ARTICLES) {
       await syncSharedProgress();
       return false;
     }
-    await switchBatch(latest.number, latest.articles, announce);
-    return true;
+    if (initial && latest.number === state.batch && !activeCustom) return switchBatch(latest.number, latest.articles);
+    if (initial && state.batch > 1 && ARTICLES === INITIAL_ARTICLES && !activeCustom) {
+      const current = await getPublishedBatch(state.batch);
+      if (Array.isArray(current)) await switchBatch(state.batch, current);
+    }
+    if (latest.number === state.batch) return false;
+    nextDailySet = latest;
+    $('newDaily').hidden = false;
+    if (ARTICLES === INITIAL_ARTICLES && state.batch === 1) await syncSharedProgress();
+    return false;
   }
   async function waitForBatch(number) {
     for (let i = 0; i < 36; i++) {
@@ -461,8 +528,9 @@
       else articles = await getPublishedBatch(next);
     }
     if (!Array.isArray(articles)) throw new Error('生成结束，但服务器暂未返回可阅读的文章。');
-    await switchBatch(next, articles, false);
-    toast('30 篇文章已全部重新生成并同步到数据库');
+    nextDailySet = { number: next, articles };
+    $('newDaily').hidden = false;
+    toast('新文章已准备好。点击 Open new daily set 打开。');
   }
   async function signInAdmin(event) {
     event.preventDefault();
@@ -505,6 +573,7 @@
     $('librarySearch').addEventListener('input', renderLibrary);
     $('libraryFilter').addEventListener('change', renderLibrary);
     $('libraryItems').addEventListener('click', (event) => {
+      if (!mayNavigate()) return;
       const remove = event.target.closest('[data-remove-word]');
       if (remove) { delete state.words[remove.dataset.removeWord]; save(); renderStats(); renderLibrary(); toast('单词已移除'); return; }
       const target = event.target.closest('[data-open-article]');
@@ -523,8 +592,26 @@
     });
     $('bookmarkBtn').addEventListener('click', toggleBookmark);
     $('restartBtn').addEventListener('click', restartArticle);
-    $('nextBtn').addEventListener('click', () => nextArticle());
-    $('finishNextBtn').addEventListener('click', () => nextArticle());
+    $('nextBtn').addEventListener('click', requestCompletion);
+    $('finishNextBtn').addEventListener('click', requestCompletion);
+    $('completionConfirm').addEventListener('click', () => void confirmCompletion());
+    $('completionCancel').addEventListener('click', () => $('completionDialog').close());
+    $('completionDialog').addEventListener('cancel', event => { if (completing) event.preventDefault(); });
+    $('completionDialog').addEventListener('close', () => {
+      if (beforeCompletionPlaying) { beforeCompletionPlaying = false; play(); }
+    });
+    $('newDaily').addEventListener('click', async () => {
+      if (!nextDailySet) return;
+      try { await switchBatch(nextDailySet.number, nextDailySet.articles, true); }
+      catch (error) { toast(error.message); }
+    });
+    const activity = () => { lastInteraction = performance.now(); };
+    for (const event of ['pointerdown', 'keydown', 'scroll']) $('readingDashboard').addEventListener(event, activity, { capture: true, passive: true });
+    setInterval(() => {
+      if (!document.hidden && !$('readingDashboard').hidden && $('pronunciationPanel').hidden &&
+          !$('completionDialog').open && !$('libraryDialog').open && !$('articleLibrary').open &&
+          (playing || performance.now() - lastInteraction < 45_000)) visitSeconds++;
+    }, 1000);
     $('finishQuizBtn').addEventListener('click', startQuiz);
     $('readingContent').addEventListener('click', (event) => { const word = event.target.closest('[data-word]'); if (word) showWord(word.dataset.word, word); });
     $('readingContent').addEventListener('keydown', (event) => {
@@ -547,7 +634,7 @@
       const start = event.target.closest('[data-quiz-start]'); if (start) return startQuiz();
       const choice = event.target.closest('[data-choice]'); if (choice) return chooseAnswer(Number(choice.dataset.choice));
       const advance = event.target.closest('[data-quiz-next]'); if (advance) return advanceQuiz();
-      const next = event.target.closest('[data-next-article]'); if (next) return nextArticle();
+      const next = event.target.closest('[data-next-article]'); if (next) return requestCompletion();
     });
     $('regenerateBtn').addEventListener('click', () => {
       if (!isBatchComplete() || generating) return;
@@ -568,10 +655,13 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && playing) stop();
       if (!document.hidden && canUseApi && !generating) {
-        void loadLatestSharedArticles(true).catch(() => {});
+        void loadLatestSharedArticles().catch(() => {});
       }
     });
     window.addEventListener('pagehide', save);
+    window.addEventListener('scrollmind:signout', () => {
+      if (activeCustom?.custom) { renderArticle(state.articleId); stop(); }
+    });
   }
 
   async function init() {
@@ -584,10 +674,10 @@
     renderStats();
     renderArticle(currentArticle().id);
     if (canUseApi) {
-      try { await loadLatestSharedArticles(false); }
+      try { await loadLatestSharedArticles(true); }
       catch (error) { toast(error.message); }
       window.setInterval(() => {
-        if (!document.hidden && !generating) void loadLatestSharedArticles(true).catch(() => {});
+        if (!document.hidden && !generating) void loadLatestSharedArticles().catch(() => {});
       }, 30000);
     } else if (state.batch > 1) {
       state.batch = 1;
@@ -596,10 +686,33 @@
     }
   }
   window.ScrollMind = {
-    pronunciationArticle() { return { ...currentArticle(), batch: state.batch }; },
-    pauseForPronunciation() { const wasPlaying = playing; cancelNext(); stop(); closeWord(); return wasPlaying; },
+    pronunciationArticle() { const article = currentArticle(); return { ...article, batch: article.custom ? null : article.batch || state.batch }; },
+    pauseForPronunciation() { const wasPlaying = playing; stop(); closeWord(); return wasPlaying; },
     resumeAfterPronunciation() { if (!ended) play(); },
-    pauseForJournal() { cancelNext(); stop(); closeWord(); window.dispatchEvent(new Event('scrollmind:journal')); },
+    pauseForJournal() { if (!mayNavigate()) return false; stop(); closeWord(); window.dispatchEvent(new Event('scrollmind:journal')); return true; },
+    requestCompletion,
+    openDailyLibrary() { openLibrary(); },
+    openCustom(item) {
+      if (!mayNavigate()) return false;
+      window.dispatchEvent(new Event('scrollmind:read'));
+      renderCustom(item); window.scrollTo(0, 0); return true;
+    },
+    async reviewReading(record, audio) {
+      if (!mayNavigate()) throw new Error('请先结束正在进行的录音。');
+      const batch = record.batch_no;
+      if (batch === null) {
+        if (!record.payload.articleBody) throw new Error('找不到自定义文章的历史版本。');
+        this.openCustom({ id: record.article_id, title: record.title, content: record.payload.articleBody });
+      } else {
+        const articles = batch === state.batch ? ARTICLES : await getPublishedBatch(batch);
+        const article = Array.isArray(articles) && articles.find(item => item.id === record.article_id);
+        if (!article || !mayNavigate()) throw new Error('暂时无法加载这篇文章，学习记录已保留。');
+        window.dispatchEvent(new Event('scrollmind:read'));
+        renderArticle(article.id, batch === state.batch ? null : { ...article, batch });
+      }
+      showCompletion(record);
+      window.ScrollMindVoice?.restore(record.payload, audio, record.archiveOwner, record.id);
+    },
     saveJournalWord(item) {
       const word = item.word.trim().toLowerCase();
       if (!word || word.length > 100) throw new Error('Invalid vocabulary word.');

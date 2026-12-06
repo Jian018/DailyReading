@@ -78,7 +78,7 @@ export default async function handler(req, res) {
     const { user } = await requireJournalUser(req);
     const body = req.body || {};
     const { action } = body;
-    if (!['realtime', 'analyze', 'demo'].includes(action)) throw new JournalError(400, 'Invalid pronunciation action.');
+    if (!['realtime', 'analyze', 'transcribe', 'demo'].includes(action)) throw new JournalError(400, 'Invalid pronunciation action.');
     const key = process.env.OPENAI_API_KEY;
     if (!key) throw new JournalError(503, 'Pronunciation audio is not configured on the server.');
     if (action === 'realtime') {
@@ -100,6 +100,11 @@ export default async function handler(req, res) {
       return json(res, 200, { sdp: await setup.text() });
     }
 
+    if (action === 'transcribe') {
+      if (!validateWav(body.audio)) return json(res, 200, { text: '' });
+      await quota(user.id, 'analyze');
+      return json(res, 200, { text: await transcribeRecording(body.audio, key, user.id) });
+    }
     const target = parseTarget(body);
     if (action === 'demo') return json(res, 200, { audio: await demonstration(target, user.id, key) });
     if (typeof body.transcript !== 'string' || body.transcript.length > 1500) throw new JournalError(400, 'Invalid captured transcript.');

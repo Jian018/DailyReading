@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import handler from '../api/pronunciation.js';
+import { PronunciationCapture } from '../pronunciation-audio.js';
 import { analysisRequest, FEATURES, normalizeAssessment, parseTarget, validateWav } from '../lib/pronunciation.js';
-import { alignTranscript, articleSentences, WAV_RATE, words } from '../pronunciation-shared.js';
+import { alignTranscript, articleSentences, locateSentences, WAV_RATE, words } from '../pronunciation-shared.js';
 
 test('sentence and occurrence IDs are stable and repeated words remain distinct', () => {
   const [first, second] = articleSentences('Think, think again.\n\nThink again.');
@@ -32,6 +33,34 @@ test('audio results require supporting observations, known occurrence IDs and th
   assert.equal(normalizeAssessment(raw, target).words[0].status, 'uncertain');
   raw.audioUsable = false;
   assert.equal(normalizeAssessment(raw, target).status, 'uncertain');
+});
+
+test('continuous speech matches references without making up sentence audio boundaries', () => {
+  const sentences = articleSentences('The blue car moved. Birds sang happily. The gate closed.');
+  const turns = [{ start: 1, end: 5, transcript: 'The blue car moved. Birds' },
+    { start: 15, end: 17, transcript: 'sang happily.', transcriptionSource: 'recording' }];
+  const located = locateSentences(sentences, turns);
+  assert.deepEqual(located.map(clip => [clip.target.id, clip.start, clip.end, clip.mixed, clip.transcriptionSource]),
+    [['s1', 1, 5, true, 'live'], ['s2', 1, 17, true, 'recording']]);
+  assert.equal(located[1].transcript, 'Birds sang happily');
+  assert.equal(located[1].fullTranscript, 'The blue car moved. Birds sang happily.');
+  assert.deepEqual(locateSentences(articleSentences('One fish. One fish.'), [{ start: 0, end: 2, transcript: 'One fish.' }]), []);
+});
+
+test('Realtime completion is keyed to the correct committed item and replaces its partial text', () => {
+  const capture = new PronunciationCapture({});
+  const first = { transcript: '' }, second = { transcript: '' };
+  capture.turns.push(first, second);
+  capture.pending.push(first, second);
+  const emit = fields => capture.handleEvent({ data: JSON.stringify(fields) });
+  const completed = (item_id, transcript) => emit({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript });
+  emit({ type: 'input_audio_buffer.committed', item_id: 'a' });
+  completed('b', 'Second.');
+  emit({ type: 'input_audio_buffer.committed', item_id: 'b', previous_item_id: 'a' });
+  for (let repeat = 0; repeat < 2; repeat++) emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'a', event_id: 'delta-a', delta: 'Fir' });
+  assert.equal(capture.transcript(), 'Fir Second.');
+  completed('a', 'First.');
+  assert.equal(capture.transcript(), 'First. Second.');
 });
 
 test('audio model receives unchanged ASR text and a separate original-audio input', () => {

@@ -222,7 +222,7 @@ function renderUser() {
 }
 
 async function openJournal() {
-  window.ScrollMind?.pauseForJournal();
+  if (window.ScrollMind?.pauseForJournal() === false) return;
   $('readingDashboard').hidden = true;
   $('journalPanel').hidden = false;
   $('navRead').classList.remove('active');

@@ -1,5 +1,5 @@
-import { alignTranscript, articleSentences, words } from './pronunciation-shared.js';
-import { PronunciationCapture, wavBase64 } from './pronunciation-audio.js';
+import { alignTranscript, articleSentences, locateSentences, words } from './pronunciation-shared.js';
+import { PronunciationCapture, decodeRecording, wavClip, wavBase64 } from './pronunciation-audio.js';
 
 const $ = id => document.getElementById(id);
 const panel = $('pronunciationPanel');
@@ -7,7 +7,7 @@ const featureNames = { vowels: '元音', consonants: '辅音', word_stress: '单
   linking: '连读', intonation: '语调', rhythm: '节奏', fluency: '流利度' };
 const verdict = { pass: '通过', issue: '有明确问题', uncertain: '无法确认', skipped: '已手动跳过', not_applicable: '不适用' };
 let article, sentences = [], selected = 0, phase = 'idle', capture, taskTake, user, revision = 0;
-let pendingInterruption, liveTarget, liveText = '', requestScope = new AbortController();
+let liveText = '', liveRecovered = false, requestScope = new AbortController(), micTestUrl, recordedSeconds = 0;
 let resumeNormal = false;
 const results = new Map(), tasks = new Map(), demos = new Map();
 const originals = [];
@@ -30,12 +30,64 @@ function controls() {
   const active = phase === 'recording' || phase === 'paused';
   $('pronStart').disabled = phase !== 'idle' || !sentences.length;
   $('pronPause').disabled = !active;
-  $('pronPause').textContent = phase === 'paused' ? '继续' : '暂停';
-  $('pronNext').disabled = phase !== 'recording' || !!taskTake || selected >= sentences.length - 1;
+  $('pronPause').textContent = phase === 'paused' ? 'Resume' : 'Pause';
+  $('pronMute').disabled = !active;
+  $('pronMute').textContent = capture?.muted ? 'Unmute' : 'Mute';
+  $('pronTest').disabled = phase !== 'idle';
   $('pronStop').disabled = !active;
+  $('pronPlayback').disabled = !originals.length;
   articleButtons.forEach((node, i) => { node.disabled = phase !== 'idle'; node.setAttribute('aria-pressed', String(i === selected)); });
 }
-function setPhase(value) { phase = value; controls(); renderWorkshop(); renderOriginals(); }
+function isPronunciationComplete() {
+  return !!sentences.length && sentences.every(sentence => tasks.get(sentence.id)?.done === 'pass' ||
+    (results.get(sentence.id)?.assessment?.status === 'pass' && !results.get(sentence.id)?.comparison?.differs));
+}
+function setPhase(value) {
+  phase = value; controls(); renderWorkshop(); renderOriginals();
+  $('pronProgressState').textContent = isPronunciationComplete() ? 'Pronunciation Completed' : 'Pronunciation Incomplete';
+}
+
+function meter(samples = [], rms = 0, elapsed = 0) {
+  const wave = $('pronWave');
+  const context = wave.getContext('2d');
+  context.clearRect(0, 0, wave.width, wave.height);
+  context.strokeStyle = '#378cd9';
+  context.lineWidth = 2;
+  context.beginPath();
+  for (let i = 0; i < samples.length; i++) {
+    const x = i * wave.width / Math.max(1, samples.length - 1);
+    const y = wave.height * (0.5 - (rms ? samples[i] : 0) * 0.48);
+    if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  }
+  context.stroke();
+  $('pronVolume').value = rms;
+  $('pronOrb').style.setProperty('--voice-scale', String(1 + Math.min(0.22, rms * 1.5)));
+  const seconds = Math.floor(elapsed);
+  $('pronTimer').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function diagnostics(d) {
+  const report = $('pronDiagnostics');
+  report.replaceChildren();
+  for (const [label, value] of [
+    ['Microphone permission', d.permission], ['Selected microphone', d.microphone], ['Audio track status', d.track],
+    ['Web Audio state', d.audioContext], ['Actual input RMS', d.rms?.toFixed(4)], ['MediaRecorder', d.recorder],
+    ['WebRTC connection', d.connection], ['Audio packets sent', d.packets], ['Audio bytes sent', d.bytes],
+    ['RTCDataChannel', d.channel], ['Recorded audio bytes', d.size], ['Last transcript event', d.event], ['OpenAI / audio error', d.error]
+  ]) report.append(element('dt', label), element('dd', String(value ?? '—')));
+  $('pronMicState').textContent = d.paused ? '录音已暂停' : d.muted ? '麦克风已静音' : d.recorder === 'recording' ? '麦克风已打开' : '麦克风未录音';
+  $('pronConnection').textContent = 'OpenAI · ' + (d.channel || d.connection || '未连接');
+  if (phase !== 'recording') return;
+  if (d.error) status(d.error);
+  else if (d.track?.startsWith('ended')) status('麦克风音轨已经中断。点击 Finish & Review 保存已录音频。');
+  else if (d.audioContext !== 'running') status('音量检测尚未启动。请检查浏览器的音频权限。');
+  else if (d.muted) status('麦克风已静音。点击 Unmute 恢复收音。');
+  else if (!d.heard && d.elapsed > 3) status('已打开麦克风，但未测到清晰的输入声音。请在 Audio Diagnostics 检查输入设备和音量。');
+  else if (d.channel !== 'open') status('正在保存本地录音，等待 OpenAI 实时连接。');
+  else if (d.heard && d.elapsed > 4 && !d.packets) status('麦克风有声音，但还没有检测到 WebRTC 音频发送包。');
+  else if (d.heard && d.elapsed > 8 && !liveText) status('正在录音，等待 OpenAI 返回转录。你可以继续朗读。');
+  else status('正在收音。读完后点击 Finish & Review。');
+}
 
 async function request(path, body, signal = requestScope.signal) {
   const response = await fetch(path, { signal, ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
@@ -77,7 +129,7 @@ function refreshArticle(force = false) {
   originals.length = 0;
   results.clear(); tasks.clear();
   if ($('pronWordDialog').open) $('pronWordDialog').close();
-  article = next; sentences = articleSentences(article.body); selected = 0; taskTake = null; liveTarget = null; liveText = ''; pendingInterruption = null;
+  article = next; sentences = articleSentences(article.body); selected = 0; taskTake = null; liveText = ''; liveRecovered = false; recordedSeconds = 0;
   $('pronArticleTitle').textContent = article.title;
   $('pronArticle').replaceChildren();
   articleButtons.length = 0;
@@ -101,7 +153,7 @@ function mode(training) {
     refreshArticle();
     if (!wasTraining) resumeNormal = window.ScrollMind.pauseForPronunciation();
   }
-  else if (capture && phase !== 'finishing') interrupt('已离开发音训练，记录已停止。');
+  else if (phase !== 'idle') { status('请先点击 Finish & Review 完成当前录音。'); return; }
   panel.hidden = !training;
   document.querySelector('#readingDashboard .reader-column').hidden = training;
   document.querySelector('#readingDashboard .insights-column').hidden = training;
@@ -142,7 +194,8 @@ function transcriptLine(clip) {
   for (const word of clip.comparison.spoken) {
     line.append(clip.transcript.slice(end, word.start));
     const finding = clip.assessment?.words.find(item => item.id === word.expectedId);
-    const kind = word.kind === 'match' ? finding?.status || 'uncertain' : word.kind === 'ambiguous' ? 'uncertain' : 'difference';
+    const kind = finding?.status === 'issue' && word.kind !== 'ambiguous' ? 'issue' :
+      word.kind === 'match' ? finding?.status || 'uncertain' : word.kind === 'ambiguous' ? 'uncertain' : 'difference';
     const label = { substitute: '转录与原文不同', repeat: '可能重复', extra: '转录多出的词', ambiguous: '词序对齐无法确认' }[word.kind] || verdict[kind];
     const node = finding?.status === 'issue' && word.kind !== 'ambiguous'
       ? button(word.text, () => assessmentDetail(clip.target.words.find(w => w.id === word.expectedId).text, finding), `pron-word pron-${kind}`)
@@ -161,7 +214,11 @@ function renderTranscript() {
   const view = $('pronTranscript');
   view.replaceChildren();
   const captured = new Map(results);
-  if (!taskTake) for (const clip of capture?.clips || []) captured.set(clip.target.id, clip);
+  if (liveText) {
+    const row = element('div', '', 'pron-turn');
+    row.append(element('small', capture ? '实时转录' : liveRecovered ? '本次朗读文字 · 含录音补转' : '本次朗读文字'), element('p', liveText, 'pron-spoken'));
+    view.append(row);
+  }
   for (const [id, clip] of [...captured].sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))) {
     const row = element('div', '', 'pron-turn');
     row.dataset.sentenceId = id;
@@ -179,11 +236,6 @@ function renderTranscript() {
     if (clip.comparison?.possibleRepeats.length) row.append(element('p', `可能重复：${clip.comparison.possibleRepeats.join(' · ')}`, 'pron-note pron-difference'));
     if (clip.error) row.append(element('p', clip.error, 'pron-note'));
     if (clip.assessment) row.append(featureReport(clip.assessment));
-    view.append(row);
-  }
-  if (!taskTake && liveTarget && liveText && !capture?.clips.some(clip => clip.target === liveTarget && clip.transcript === liveText)) {
-    const row = element('div', '', 'pron-turn');
-    row.append(element('small', '实时转录中'), element('p', liveText, 'pron-spoken pron-uncertain'));
     view.append(row);
   }
   if (!view.childElementCount) view.append(element('p', '开始朗读后，实时转录会显示在这里。', 'pron-note'));
@@ -207,13 +259,17 @@ function renderOriginals() {
   // Keep audio elements mounted while the user listens.
   if (view.dataset.count === originals.map(item => item.url).join(',')) return;
   view.dataset.count = originals.map(item => item.url).join(',');
-  view.replaceChildren(element('h3', '原始录音'));
+  view.replaceChildren(element('h3', 'Playback Recording · 原始录音'));
   originals.forEach(item => {
     const row = element('div', '', 'pron-take');
-    row.append(element('span', item.label), player(item.url, item.label), button('删除录音', () => {
+    row.append(element('span', item.label), player(item.url, item.label), button('删除录音', async () => {
+      if (item.archive) {
+        try { await window.ScrollMindLearning.removeRecording(item.archive.owner, item.archive.readingId, item.id); }
+        catch (error) { status(error.message); return; }
+      }
       dropTrack(item); item.clips.forEach(dropTrack);
       originals.splice(originals.indexOf(item), 1);
-      renderOriginals(); renderWorkshop();
+      controls(); renderOriginals(); renderWorkshop();
     }));
     view.append(row);
   });
@@ -222,29 +278,29 @@ function renderOriginals() {
 async function start(target, practice = null) {
   if (phase !== 'idle') return;
   const version = revision;
-  taskTake = practice; liveTarget = null; liveText = ''; pendingInterruption = null;
-  setPhase('starting'); status('正在验证登录并连接麦克风…');
+  taskTake = practice; liveText = ''; liveRecovered = false;
+  setPhase('starting'); status('正在打开麦克风…');
   try {
-    ({ user } = await request('/api/journal-auth'));
-    if (version !== revision || document.hidden || panel.hidden || $('readingDashboard').hidden) return;
-    $('pronSignIn').hidden = !!user;
-    if (!user) throw new Error('请先使用 Journal 账号登录。');
     const active = new PronunciationCapture({
-      onText: (target, value) => {
+      onMeter: meter, onDiagnostics: diagnostics,
+      onText: value => {
         if (capture !== active) return;
-        liveTarget = target; liveText = value;
+        liveText = value;
         if (taskTake) { const node = $('pronPracticeLive'); if (node) node.textContent = value; }
         else renderTranscript();
-      },
-      onInterrupt: message => { if (capture === active) interrupt(message); },
-      onLimit: message => { if (capture === active) interrupt(message); }
+      }
     });
     capture = active;
-    await active.start(async (sdp, signal) => (await request('/api/pronunciation', { action: 'realtime', sdp }, signal)).sdp, target);
+    await active.start(async (sdp, signal) => {
+      ({ user } = await request('/api/journal-auth', null, signal));
+      $('pronSignIn').hidden = !!user;
+      if (!user) throw new Error('请先使用 Journal 账号登录。当前录音仍可本地播放。');
+      return (await request('/api/pronunciation', { action: 'realtime', sdp }, signal)).sdp;
+    });
     if (version !== revision || capture !== active) return;
     setPhase('recording');
     if (practice) $('pronStop').scrollIntoView({ block: 'nearest' });
-    status(practice ? '正在录制训练片段。读完后点击「结束并分析」。' : `正在录第 ${selected + 1} 句。读完后点击「下一句」。`);
+    status('正在录音。读完后点击 Finish & Review。');
   } catch (error) {
     if (version !== revision || phase !== 'starting') return;
     const failed = capture;
@@ -256,33 +312,6 @@ async function start(target, practice = null) {
       error.name === 'NotFoundError' ? '找不到麦克风。连接麦克风后重试。' : error.message);
   } finally {
     if (version === revision && phase === 'starting' && !capture) { taskTake = null; setPhase('idle'); }
-  }
-}
-
-function interrupt(message) {
-  if (phase === 'starting' && capture) {
-    const previous = capture;
-    capture = null; taskTake = null;
-    previous.dispose(); setPhase('idle'); status(message);
-  }
-  if (phase === 'stepping') pendingInterruption = message;
-  if (phase === 'recording' || phase === 'paused') void finish(message);
-}
-
-async function nextSentence() {
-  if (phase !== 'recording' || !capture) return;
-  const previous = capture;
-  setPhase('stepping'); status('正在标记句子边界…');
-  try {
-    await previous.next(sentences[selected + 1]);
-    if (capture !== previous) return;
-    selected++; liveTarget = null; liveText = '';
-    articleButtons[selected].scrollIntoView({ block: 'nearest' });
-    setPhase('recording'); renderTranscript();
-    if (pendingInterruption) { interrupt(pendingInterruption); return; }
-    status(`正在录第 ${selected + 1} 句。`);
-  } catch {
-    if (capture === previous) await finish('句子切换中断。');
   }
 }
 
@@ -299,7 +328,8 @@ async function analyze(clip) {
     const audio = await wavBase64(clip.blob);
     if (!clip.blob) return;
     const { transcription, recordingTooQuiet, analysisError, ...assessment } = await api({ action: 'analyze',
-      sentenceId: clip.target.id, wordId: clip.target.wordId, reference: clip.target.text, transcript: clip.transcript, audio });
+      sentenceId: clip.target.id, wordId: clip.target.wordId, reference: clip.target.text,
+      transcript: clip.fullTranscript ?? clip.transcript, mixed: clip.mixed, audio });
     clip.assessment = assessment;
     if (transcription?.source === 'recording') {
       clip.transcript = transcription.text;
@@ -314,35 +344,73 @@ async function analyze(clip) {
   finally { clip.transcribing = false; }
 }
 
-async function finish(message = '') {
+async function finish() {
   const active = capture, practice = taskTake, version = revision;
-  if (!active) return;
-  setPhase('finishing'); status(`${message} 正在整理录音和转录…`.trim());
+  if (!active || !['recording', 'paused'].includes(phase)) return;
+  setPhase('finishing'); status('正在等待最后的转录并保存原始录音…');
+  let incomplete = false;
   try {
-    const { blob, clips } = await active.finish();
+    const { blob, turns, duration } = await active.finish();
     if (version !== revision) return;
-    capture = null; liveTarget = null; liveText = '';
-    const label = practice ? `训练录音 · 第 ${practice.task.target.id.slice(1)} 句` : `朗读录音 · 第 ${clips[0]?.target.id.slice(1) || '?'} 句起`;
-    if (blob?.size) originals.push({ label, url: URL.createObjectURL(blob), clips });
+    capture = null;
+    if (!blob?.size) throw new Error('浏览器没有保存可播放的录音。请先使用 Test Microphone。');
+    recordedSeconds += duration;
+    const recording = { id: crypto.randomUUID(), label: practice ? '纠正练习录音' : '朗读录音', duration: Math.round(duration),
+      blob, url: URL.createObjectURL(blob), clips: [] };
+    originals.push(recording); controls(); renderOriginals();
+    if (!user) { $('pronSignIn').hidden = false; throw new Error('录音可播放。请登录 Journal 账号后再使用 OpenAI 转录与发音检查。'); }
+    const decoded = await decodeRecording(blob);
+    const scale = duration > 0 ? decoded.duration / duration : 1;
+    if (!turns.length) {
+      for (let start = 0; start < decoded.duration; start += 27) turns.push({
+        start: start / scale, end: Math.min(start + 27, decoded.duration) / scale, transcript: '', final: false
+      });
+    }
+    for (const turn of turns) {
+      if (turn.final && !turn.partialTransport && turn.transcript.trim()) continue;
+      status('正在补转未完成的语音片段…');
+      try {
+        const segment = await wavClip(decoded, turn.start * scale, turn.end * scale);
+        const data = await api({ action: 'transcribe', audio: await wavBase64(segment) });
+        turn.transcript = data.text;
+        turn.transcriptionSource = 'recording';
+      } catch (error) { turn.error = error.message; incomplete = true; }
+    }
+    if (version !== revision) return;
+    liveText = turns.map(turn => turn.transcript).filter(Boolean).join(' ');
+    liveRecovered = turns.some(turn => turn.transcriptionSource === 'recording');
+    recording.transcript = liveText;
+    recording.recovered = liveRecovered;
+    const clips = practice ? [{
+      target: { ...practice.task.target, wordId: practice.wordId }, start: 0, end: duration, transcript: liveText,
+      transcriptionSource: turns.some(turn => turn.transcriptionSource === 'recording') ? 'recording' : 'live'
+    }] : locateSentences(sentences.slice(selected), turns);
     for (const clip of clips) {
-      if (clip.blob?.size) clip.url = URL.createObjectURL(clip.blob);
+      clip.final = true;
+      try {
+        clip.blob = await wavClip(decoded, clip.start * scale, clip.end * scale);
+        clip.url = URL.createObjectURL(clip.blob);
+        recording.clips.push(clip);
+      } catch (error) { clip.error = error.message; }
       if (!practice) results.set(clip.target.id, clip);
     }
-    renderOriginals(); renderTranscript();
+    renderTranscript();
     for (const [index, clip] of clips.entries()) {
       status(`正在检查音频 ${index + 1} / ${clips.length}…`);
-      await analyze(clip);
+      if (!clip.error) await analyze(clip);
       if (version !== revision) return;
       if (practice) saveAttempt(practice, clip);
       else updateTask(clip);
       renderTranscript();
     }
-    status(`${message} ${clips.some(clip => clip.error) ? '有片段无法分析，详情见转录栏或训练列表。' : '本次音频检查完成。'}`.trim());
+    if (!clips.length) status(liveText ? '录音及文字已保存，无法将这段语音可靠对应到原文，请选中要练习的句子再读。' : '未识别到清晰语音。请回放录音或使用 Test Microphone。');
+    else if (incomplete || clips.some(clip => clip.error)) status('录音已保存。部分片段未能完成检查，请查看转录或 Audio Diagnostics。');
+    else status('本次音频检查完成。');
   } catch (error) {
     if (version === revision) status(error.message || '录音处理中断。');
   } finally {
     active.dispose();
-    if (version === revision) { capture = null; taskTake = null; pendingInterruption = null; setPhase('idle'); }
+    if (version === revision) { capture = null; taskTake = null; meter([], 0, active.elapsed); setPhase('idle'); }
   }
 }
 
@@ -366,7 +434,14 @@ function updateTask(clip) {
   const pending = clip.target.words.filter(word => audioIssues.includes(word.id) || lexical.includes(word.id));
   const hasProblem = clip.assessment?.status === 'issue' || clip.comparison?.differs;
   const already = tasks.get(clip.target.id);
-  if (!hasProblem && clip.assessment?.status === 'pass' && clip.comparison) return;
+  if (!hasProblem && clip.assessment?.status === 'pass' && clip.comparison) {
+    if (already && already.done !== 'pass') {
+      already.done = 'pass';
+      already.pending = [];
+      logAttempt(already, 'pass', null);
+    }
+    return;
+  }
   if (already && !already.done) {
     already.original = clip;
     already.pending = clip.target.words.filter(word => already.pending.includes(word) || pending.includes(word));
@@ -448,10 +523,11 @@ function renderWorkshop() {
   const slow = button('示范 · 慢速', () => void demo(target, word?.id, slot, true, slow));
   const retry = button(word ? `录制 ${word.text}` : '重新录制整句', () => void start({ ...target, wordId: word?.id }, { task, wordId: word?.id }), 'journal-primary');
   const skip = button('手动跳过此句', () => {
-    task.done = 'skipped'; logAttempt(task, 'skipped', null); renderWorkshop();
+    task.done = 'skipped'; logAttempt(task, 'skipped', null); setPhase('idle');
   });
   for (const control of [normal, slow, retry, skip]) control.disabled = phase !== 'idle';
-  actions.append(normal, slow, retry, skip);
+  actions.append(normal, slow, retry);
+  if ((task.latest?.assessment?.status || task.original.assessment?.status) !== 'issue') actions.append(skip);
   view.append(actions, element('p', '示范由 AI 生成 · 录音时请用上方录音控制。', 'pron-note'), slot);
   const live = element('p', taskTake ? liveText : '', 'pron-spoken');
   live.id = 'pronPracticeLive';
@@ -479,22 +555,90 @@ function attemptHistory(task) {
 
 $('pronunciationMode').addEventListener('click', () => mode(true));
 $('normalReadingMode').addEventListener('click', () => {
+  if (!window.ScrollMindVoice.canNavigate()) return;
   mode(false);
   if (resumeNormal) { resumeNormal = false; window.ScrollMind.resumeAfterPronunciation(); }
 });
 $('pronSignIn').addEventListener('click', () => $('navJournal').click());
 $('pronStart').addEventListener('click', () => void start(sentences[selected]));
-$('pronNext').addEventListener('click', () => void nextSentence());
 $('pronStop').addEventListener('click', () => void finish());
+$('pronMute').addEventListener('click', () => { if (capture) { capture.mute(!capture.muted); controls(); } });
+$('pronPlayback').addEventListener('click', () => {
+  $('pronRecordings').scrollIntoView({ block: 'nearest' });
+  Array.from($('pronRecordings').querySelectorAll('audio')).at(-1)?.focus();
+});
+$('pronNextArticle').addEventListener('click', () => window.ScrollMind.requestCompletion());
 $('pronPause').addEventListener('click', () => {
   const pause = phase !== 'paused';
   try {
     capture.pause(pause); setPhase(pause ? 'paused' : 'recording'); status(pause ? '录音已暂停。' : '继续录音。');
-  } catch { interrupt('录音无法继续。'); }
+  } catch { status('录音无法继续。请点击 Finish & Review 保存已录内容。'); }
+});
+$('pronTest').addEventListener('click', async () => {
+  if (phase !== 'idle') return;
+  const test = new PronunciationCapture({ onMeter: meter, onDiagnostics: diagnostics });
+  capture = test;
+  setPhase('testing'); status('打开麦克风后录制五秒。请正常说话。');
+  try {
+    await test.start();
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    const { blob } = await test.finish();
+    if (capture !== test) return;
+    if (!blob?.size) throw new Error('未收到可播放的麦克风录音。');
+    if (micTestUrl) URL.revokeObjectURL(micTestUrl);
+    micTestUrl = URL.createObjectURL(blob);
+    $('pronTestPlayback').replaceChildren(player(micTestUrl, '五秒麦克风测试'));
+    status(test.heard ? '麦克风测试完成。点击下面的播放器回听。' : '麦克风已打开，但没有测到明显声音。请先回放测试录音。');
+  } catch (error) { status(error.message); }
+  finally { test.dispose(); if (capture === test) { capture = null; setPhase('idle'); } }
 });
 window.addEventListener('scrollmind:article', () => refreshArticle());
 window.addEventListener('scrollmind:journal', () => { resumeNormal = false; mode(false); });
 window.addEventListener('scrollmind:signout', () => { user = null; refreshArticle(true); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) interrupt('页面切至后台，录音已停止。'); });
 window.addEventListener('pagehide', () => refreshArticle(true));
+window.ScrollMindVoice = {
+  canNavigate() {
+    if (phase === 'idle') return true;
+    status('请先结束当前录音或等待检查完成。'); return false;
+  },
+  snapshot() {
+    return { seconds: Math.round(recordedSeconds), pending: [...tasks.values()].filter(task => task.done !== 'pass').length,
+      completed: isPronunciationComplete(),
+      results: [...results.values()].map(clip => ({ sentenceId: clip.target.id, transcript: clip.transcript,
+        source: clip.transcriptionSource, assessment: clip.assessment || null, error: clip.error || null })),
+      corrections: [...tasks.values()].map(task => ({ sentenceId: task.target.id, outcome: task.done, attempts: task.history.slice(-20),
+        latest: task.latest ? { transcript: task.latest.transcript, assessment: task.latest.assessment, wordId: task.latest.target.wordId, error: task.latest.error } : null })),
+      takes: originals.map(({ id, label, transcript, duration, recovered }) => ({ id, label, transcript, duration, recovered })),
+      recordings: originals.filter(item => item.blob).map(({ id, label, blob, transcript }) => ({ id, label, blob, transcript })),
+    };
+  },
+  markArchived(owner, readingId) {
+    for (const item of originals) item.archive = { owner, readingId };
+  },
+  restore(record, recordings, owner, readingId) {
+    refreshArticle(true);
+    for (const saved of record.voice?.results || []) {
+      const target = sentences.find(sentence => sentence.id === saved.sentenceId);
+      if (!target || typeof saved.transcript !== 'string') continue;
+      const clip = { target, ...saved, transcriptionSource: saved.source, final: true };
+      if (clip.transcript.trim()) clip.comparison = align(clip);
+      results.set(target.id, clip); updateTask(clip);
+      const savedTask = record.voice.corrections?.find(task => task.sentenceId === target.id);
+      if (savedTask && tasks.has(target.id)) {
+        const task = tasks.get(target.id);
+        task.done = savedTask.outcome;
+        task.history = savedTask.attempts || [];
+        if (savedTask.latest) {
+          task.latest = { ...savedTask.latest, target: { ...target, wordId: savedTask.latest.wordId }, final: true };
+          task.lastStatus = task.history.at(-1)?.status || 'uncertain';
+        }
+      }
+    }
+    originals.push(...recordings.map(item => ({ ...item, url: URL.createObjectURL(item.blob), clips: [], archive: { owner, readingId } })));
+    const last = record.voice?.takes?.filter(item => item.label === '朗读录音' && item.transcript).at(-1);
+    liveText = last?.transcript || '';
+    liveRecovered = !!last?.recovered;
+    renderTranscript(); setPhase('idle');
+  }
+};
 refreshArticle();

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { MAX_AUDIO_REQUEST_BYTES } from '../pronunciation-shared.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const handlers = Object.fromEntries(await Promise.all(['auth', 'batch', 'progress', 'generate', 'journal', 'journal-auth', 'pronunciation'].map(async name => [name, (await import(`../api/${name}.js`)).default])));
+const handlers = Object.fromEntries(await Promise.all(['auth', 'batch', 'progress', 'generate', 'journal', 'journal-auth', 'pronunciation', 'learning'].map(async name => [name, (await import(`../api/${name}.js`)).default])));
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript; charset=utf-8' };
 const server = createServer(async (req, res) => {
   try {
@@ -15,7 +15,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) {
       const handler = handlers[url.pathname.slice(5)];
       if (!handler) { res.writeHead(404); return res.end(); }
-      const maxBytes = url.pathname === '/api/pronunciation' ? MAX_AUDIO_REQUEST_BYTES : 20_000;
+      const maxBytes = url.pathname === '/api/pronunciation' ? MAX_AUDIO_REQUEST_BYTES : url.pathname === '/api/learning' ? 1_500_000 : 20_000;
       const chunks = [];
       let bytes = 0;
       for await (const chunk of req) {
@@ -32,7 +32,7 @@ const server = createServer(async (req, res) => {
     const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
     const file = resolve(root, `.${relative}`);
     const allowed = ['index.html', 'app.js', 'content.js', 'style.css', 'journal.js', 'journal.css', 'journal-shared.js',
-      'pronunciation.js', 'pronunciation.css', 'pronunciation-audio.js', 'pronunciation-shared.js'];
+      'pronunciation.js', 'pronunciation.css', 'pronunciation-audio.js', 'pronunciation-shared.js', 'learning.js'];
     if (!file.startsWith(root + sep) || !allowed.includes(relative.slice(1))) { res.writeHead(404); return res.end(); }
     const text = await readFile(file);
     const extension = file.slice(file.lastIndexOf('.'));
